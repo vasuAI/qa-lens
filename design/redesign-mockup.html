@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QA Lens redesign</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#fafafa;--panel:#ffffff;--sunken:#f4f4f5;--hover:#f4f4f5;--line:#e4e4e7;--line-2:#d4d4d8;
+  --ink:#09090b;--ink-2:#3f3f46;--muted:#71717a;--faint:#a1a1aa;
+  --accent:#4f46e5;--accent-2:#4338ca;--accent-soft:#eef2ff;--accent-ink:#3730a3;
+  --blocker:#dc2626;--critical:#ea580c;--major:#d97706;--minor:#2563eb;--trivial:#71717a;--ok:#16a34a;
+  --blocker-bg:#fef2f2;--critical-bg:#fff7ed;--major-bg:#fffbeb;--minor-bg:#eff6ff;--trivial-bg:#f4f4f5;--ok-bg:#f0fdf4;
+  --shadow:0 1px 2px rgba(0,0,0,.04),0 1px 1px rgba(0,0,0,.03);
+}
+[data-theme=dark]{
+  --bg:#09090b;--panel:#111113;--sunken:#18181b;--hover:#1c1c1f;--line:#26262b;--line-2:#323238;
+  --ink:#fafafa;--ink-2:#d4d4d8;--muted:#a1a1aa;--faint:#71717a;
+  --accent:#818cf8;--accent-2:#a5b4fc;--accent-soft:#1e1b4b;--accent-ink:#c7d2fe;
+  --blocker:#f87171;--critical:#fb923c;--major:#fbbf24;--minor:#60a5fa;--trivial:#a1a1aa;--ok:#4ade80;
+  --blocker-bg:#2a1215;--critical-bg:#2a1708;--major-bg:#2a2108;--minor-bg:#0f1d33;--trivial-bg:#1c1c1f;--ok-bg:#0d2416;
+  --shadow:none;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Geist,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.mono{font-family:"Geist Mono",ui-monospace,monospace}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:inherit;text-decoration:none}
+.review{position:sticky;top:0;z-index:10;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+.review b{font-weight:600}
+.seg{display:inline-flex;padding:3px;background:var(--sunken);border:1px solid var(--line);border-radius:9px;gap:2px}
+.seg button{border:0;background:transparent;padding:5px 12px;border-radius:6px;color:var(--muted);font-size:13px}
+.seg button[aria-pressed=true]{background:var(--panel);color:var(--ink);box-shadow:var(--shadow);outline:1px solid var(--line)}
+.frame{max-width:1360px;margin:20px auto 40px;padding:0 16px}
+.app{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:820px;background:var(--bg);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.side{background:var(--panel);border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:18px}
+.brand{display:flex;align-items:center;gap:9px;padding:4px 8px;font-weight:600;letter-spacing:-.01em}
+.logo{width:22px;height:22px;border-radius:6px;background:var(--ink);display:grid;place-items:center}
+.logo i{width:9px;height:9px;border-radius:50%;border:2px solid var(--panel)}
+.search{display:flex;align-items:center;gap:8px;margin:0 4px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;color:var(--faint);font-size:13px;background:var(--bg)}
+.search kbd{margin-left:auto;font:11px "Geist Mono";border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--muted)}
+.navlabel{padding:0 10px 4px;font-size:11px;color:var(--faint);letter-spacing:.04em;text-transform:uppercase;font-weight:500}
+.nav a{display:flex;align-items:center;gap:9px;padding:6px 10px;border-radius:7px;color:var(--ink-2);font-size:13.5px}
+.nav a:hover{background:var(--hover)}
+.nav a.on{background:var(--sunken);color:var(--ink);font-weight:500}
+.nav .count{margin-left:auto;font:12px "Geist Mono";color:var(--faint)}
+.nav .sub{padding-left:30px}
+.dotc{width:8px;height:8px;border-radius:3px;flex:none}
+.side .me{margin-top:auto;display:flex;align-items:center;gap:9px;padding:8px;border-top:1px solid var(--line)}
+.avatar{width:26px;height:26px;border-radius:50%;background:var(--accent-soft);color:var(--accent-ink);display:grid;place-items:center;font-size:11px;font-weight:600}
+.main{display:flex;flex-direction:column;min-width:0}
+.top{display:flex;align-items:center;gap:10px;height:52px;padding:0 22px;border-bottom:1px solid var(--line);background:var(--panel)}
+.crumb{color:var(--muted);font-size:13px}.crumb b{color:var(--ink);font-weight:500}
+.top .sp{flex:1}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-size:13px;font-weight:500;box-shadow:var(--shadow)}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.btn.accent{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btn.ghost{border-color:transparent;box-shadow:none;background:transparent}
+.pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:999px;border:1px solid var(--line);font-size:12px;color:var(--muted);background:var(--panel)}
+.live{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-bg)}
+.head{padding:22px 28px 0}
+.head h1{margin:2px 0 4px;font-size:22px;font-weight:600;letter-spacing:-.02em}
+.head p{margin:0;color:var(--muted);font-size:13.5px}
+.tabs{display:flex;gap:2px;margin-top:16px;border-bottom:1px solid var(--line);padding:0 28px}
+.tabs a{position:relative;padding:9px 12px;color:var(--muted);font-size:13.5px}
+.tabs a.on{color:var(--ink);font-weight:500}
+.tabs a.on:after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;background:var(--ink);border-radius:2px}
+.tabs .n{margin-left:6px;font:12px "Geist Mono";color:var(--faint)}
+.body{padding:20px 28px 28px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+.kpi{padding:14px 16px;border-right:1px solid var(--line)}
+.kpi:last-child{border-right:0}
+.kpi .l{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted)}
+.kpi .v{margin-top:6px;font-size:24px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.kpi .d{font-size:12px;color:var(--faint);margin-left:6px;font-weight:400}
+.sev{width:8px;height:8px;border-radius:2px}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.chip{height:28px;padding:0 10px;border-radius:7px;border:1px solid var(--line);background:var(--panel);font-size:12.5px;color:var(--ink-2);display:inline-flex;align-items:center;gap:6px}
+.chip.on{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:16px;align-items:start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}
+.list .row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding:11px 14px;border-bottom:1px solid var(--line)}
+.list .row:last-child{border-bottom:0}
+.list .row:hover{background:var(--hover)}
+.list .row.on{background:var(--accent-soft)}
+.list .row.on .t{color:var(--accent-ink)}
+.badge{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:6px;font-size:11.5px;font-weight:500}
+.b-blocker{background:var(--blocker-bg);color:var(--blocker)}.b-critical{background:var(--critical-bg);color:var(--critical)}
+.b-major{background:var(--major-bg);color:var(--major)}.b-minor{background:var(--minor-bg);color:var(--minor)}.b-trivial{background:var(--trivial-bg);color:var(--trivial)}
+.b-ok{background:var(--ok-bg);color:var(--ok)}
+.t{font-size:13.5px;font-weight:500;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta{display:flex;gap:10px;margin-top:3px;font-size:12px;color:var(--muted)}
+.conf{font:12px "Geist Mono";color:var(--faint)}
+.detail{padding:18px 20px;display:grid;gap:16px}
+.detail h2{margin:4px 0 0;font-size:17px;font-weight:600;letter-spacing:-.01em;line-height:1.35}
+.kv{display:grid;grid-template-columns:90px minmax(0,1fr);gap:6px 14px;font-size:13.5px}
+.kv dt{color:var(--muted)}.kv dd{margin:0}
+.steps{margin:0;padding:0;list-style:none;counter-reset:s;display:grid;gap:6px}
+.steps li{counter-increment:s;display:flex;gap:10px;font-size:13.5px}
+.steps li:before{content:counter(s);flex:none;width:20px;height:20px;border-radius:6px;background:var(--sunken);border:1px solid var(--line);display:grid;place-items:center;font:11px "Geist Mono";color:var(--muted)}
+.shots{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.shot{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--sunken)}
+.shot .cap{display:flex;justify-content:space-between;padding:6px 10px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);background:var(--panel)}
+.phone{height:210px;display:grid;place-items:center;padding:12px}
+.phone .scr{width:108px;height:188px;border-radius:14px;border:1px solid var(--line-2);background:var(--panel);padding:10px 8px;display:grid;align-content:start;gap:6px}
+.bar{height:7px;border-radius:4px;background:var(--line)}
+.fieldm{height:16px;border-radius:4px;border:1px solid var(--line-2)}
+.hl{outline:2px solid var(--blocker);outline-offset:2px}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{text-align:left;font-weight:500;color:var(--muted);font-size:12px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--sunken)}
+.tbl td{padding:8px 10px;border-bottom:1px solid var(--line)}
+.tbl tr:last-child td{border-bottom:0}
+.sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid var(--line)}
+.actions{display:flex;gap:8px;flex-wrap:wrap;padding-top:14px;border-top:1px solid var(--line)}
+.agents{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.agent{padding:16px;display:grid;gap:10px;align-content:start}
+.agent .ic{width:32px;height:32px;border-radius:9px;background:var(--sunken);border:1px solid var(--line);display:grid;place-items:center}
+.agent h3{margin:0;font-size:14.5px;font-weight:600}
+.agent p{margin:0;font-size:12.5px;color:var(--muted);line-height:1.45}
+.agent .opt{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink-2)}
+.check{width:15px;height:15px;border-radius:4px;background:var(--accent);display:grid;place-items:center}
+.runrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.runrow:last-child{border-bottom:0}
+.prog{height:6px;border-radius:99px;background:var(--sunken);overflow:hidden;border:1px solid var(--line)}
+.prog i{display:block;height:100%;background:var(--accent);border-radius:99px}
+.timeline{display:grid;gap:0;padding:4px 16px 14px}
+.tl{display:grid;grid-template-columns:62px 14px minmax(0,1fr);gap:10px;font-size:13px;padding:5px 0}
+.tl .tm{font:12px "Geist Mono";color:var(--faint)}
+.tl .dot{width:9px;height:9px;border-radius:50%;margin-top:6px;border:2px solid var(--line-2);background:var(--panel)}
+.tl.done .dot{background:var(--ok);border-color:var(--ok)}
+.tl.fail .dot{background:var(--blocker);border-color:var(--blocker)}
+.tl.now .dot{background:var(--accent);border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
+.strip{display:flex;gap:10px;overflow:hidden;padding:0 16px 16px}
+.thumb{flex:none;width:92px}
+.thumb .phone{height:auto;padding:0}
+.thumb .scr{width:92px;height:160px}
+.thumb span{display:block;margin-top:5px;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fn td:first-child{width:62px}
+.login{min-height:820px;display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel)}
+.login .l{padding:48px 56px;display:flex;flex-direction:column}
+.login .r{background:var(--sunken);border-left:1px solid var(--line);padding:48px;display:grid;align-content:center;gap:14px}
+.login form{margin:auto 0;max-width:360px;display:grid;gap:14px}
+.login h1{margin:0;font-size:26px;font-weight:600;letter-spacing:-.02em}
+.inp{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 12px;display:flex;align-items:center;color:var(--faint);font-size:14px;background:var(--bg)}
+.lab{font-size:13px;font-weight:500;margin-bottom:6px}
+.quote{font-size:13px;color:var(--muted)}
+.mini{padding:14px;display:grid;gap:8px}
+.mini .row2{display:flex;align-items:center;gap:10px;font-size:13px}
+
+.phases{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.phase{padding:16px;display:grid;gap:10px}
+.phase .hd{display:flex;align-items:center;justify-content:space-between}
+.phase .big{font-size:22px;font-weight:600;letter-spacing:-.02em}
+.phase .big small{font-size:13px;font-weight:400;color:var(--muted);margin-left:6px}
+.phase .foot{font-size:12.5px;color:var(--muted);display:flex;justify-content:space-between}
+.callout{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px solid color-mix(in srgb,var(--major) 35%,var(--line));background:var(--major-bg);border-radius:10px;font-size:13.5px}
+.callout b{font-weight:600}
+.frames{display:flex;gap:12px;overflow-x:auto;padding:14px 16px 16px}
+.frm{flex:none;width:128px}
+.frm img{width:128px;height:228px;object-fit:cover;object-position:top;border-radius:10px;border:1px solid var(--line);display:block;background:var(--sunken)}
+.frm.sel img{outline:2px solid var(--accent);outline-offset:2px}
+.frm .n{display:flex;justify-content:space-between;margin-top:7px;font-size:12px}
+.frm .n b{font-weight:500}
+.frm .a{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sechd{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)}
+.sechd h3{margin:0;font-size:14px;font-weight:600}
+.ftabs{display:inline-flex;gap:2px;padding:3px;background:var(--sunken);border:1px solid var(--line);border-radius:8px}
+.ftabs span{padding:3px 10px;border-radius:6px;font-size:12.5px;color:var(--muted)}
+.ftabs span.on{background:var(--panel);color:var(--ink);outline:1px solid var(--line)}
+.srow{display:grid;grid-template-columns:20px 38px minmax(0,1fr) auto 56px 16px;gap:10px;align-items:center;padding:9px 16px;border-bottom:1px solid var(--line);font-size:13.5px}
+.srow:hover{background:var(--hover)}
+.srow .num{font:12px "Geist Mono";color:var(--faint)}
+.srow .tm{font:12px "Geist Mono";color:var(--muted);text-align:right}
+.srow .chev{color:var(--faint)}
+.srow.grp{color:var(--muted);background:var(--sunken)}
+.ok{color:var(--ok)}
+.tag{font:11.5px "Geist Mono";padding:1px 6px;border:1px solid var(--line);border-radius:5px;color:var(--muted);background:var(--panel)}
+.expand{padding:14px 16px 16px 84px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:16px;align-items:start;background:var(--bg)}
+.expand img{width:120px;border-radius:10px;border:1px solid var(--line)}
+.expand .cap{font-size:12px;color:var(--muted);margin-bottom:6px}
+.two{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px;align-items:start}
+.fnrow{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:9px 16px;border-bottom:1px solid var(--line);font-size:13px}
+.fnrow img{width:44px;height:78px;object-fit:cover;object-position:top;border-radius:6px;border:1px solid var(--line)}
+.fnrow .sub2{font-size:12px;color:var(--muted)}
+.cmp{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);font-size:13px}
+.logbar{display:flex;justify-content:space-between;align-items:center;padding:11px 16px;font-size:13px;color:var(--muted)}
+.screen[hidden]{display:none}
+.note{max-width:1360px;margin:0 auto;padding:0 16px;color:var(--muted);font-size:13px}
+@media (max-width:900px){.phases,.two{grid-template-columns:1fr}.app{grid-template-columns:1fr}.side{display:none}.kpis{grid-template-columns:repeat(2,1fr)}.split,.agents,.login{grid-template-columns:1fr}.login .r{display:none}}
+</style>
+</head>
+<body>
+<div class="review">
+  <div><b>QA Lens</b> <span style="color:var(--muted)">· redesign proposal</span></div>
+  <div class="seg" role="group" aria-label="Screen">
+    <button data-s="issues" aria-pressed="true">Issues report</button>
+    <button data-s="run" aria-pressed="false">Run</button>
+    <button data-s="detail" aria-pressed="false">Run detail</button>
+    <button data-s="login" aria-pressed="false">Sign in</button>
+  </div>
+  <div class="seg" role="group" aria-label="Theme">
+    <button data-t="light" aria-pressed="true">Light</button>
+    <button data-t="dark" aria-pressed="false">Dark</button>
+  </div>
+</div>
+
+<div class="frame">
+
+<!-- ============ shell + issues ============ -->
+<section class="screen" id="s-issues">
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="logo"><i></i></span>QA Lens</div>
+    <div class="search">⌕ Search <kbd>⌘K</kbd></div>
+    <nav class="nav">
+      <div class="navlabel">Workspace</div>
+      <a href="#">▦ Overview</a>
+      <a href="#">◷ Runs <span class="count">12</span></a>
+      <a href="#">⚑ All issues <span class="count">61</span></a>
+    </nav>
+    <nav class="nav">
+      <div class="navlabel">Projects</div>
+      <a href="#"><span class="dotc" style="background:#e11d48"></span>CWC App</a>
+      <a href="#" class="sub">Auth <span class="count">27</span></a>
+      <a href="#"><span class="dotc" style="background:#f59e0b"></span>FoodGo</a>
+      <a href="#" class="sub">Checkout <span class="count">2</span></a>
+      <a href="#" class="sub on">Web: cart &amp; coupon <span class="count">11</span></a>
+      <a href="#" class="sub">iOS app <span class="count">3</span></a>
+    </nav>
+    <nav class="nav">
+      <div class="navlabel">Admin</div>
+      <a href="#">◎ Users</a>
+      <a href="#">⚙ Settings</a>
+    </nav>
+    <div class="me"><span class="avatar">VC</span><div style="font-size:13px;line-height:1.2"><div style="font-weight:500">Vasu</div><div style="color:var(--muted);font-size:12px">Admin</div></div></div>
+  </aside>
+
+  <div class="main">
+    <div class="top">
+      <span class="crumb">FoodGo / <b>Web: cart &amp; coupon</b></span>
+      <span class="pill mono">FG-231</span>
+      <span class="sp"></span>
+      <span class="pill"><span class="live"></span>Worker online</span>
+      <button class="btn">⇩ Export</button>
+      <button class="btn accent">▶ Run agents</button>
+    </div>
+    <div class="head">
+      <h1>Web: cart &amp; coupon</h1>
+      <p>As a customer, I want to apply a coupon code in my cart so that I get a discount.</p>
+    </div>
+    <div class="tabs">
+      <a href="#">Inputs</a><a href="#">Test cases<span class="n">8</span></a><a href="#">Runs<span class="n">3</span></a><a href="#" class="on">Issues<span class="n">11</span></a>
+    </div>
+    <div class="body">
+      <div class="kpis">
+        <div class="kpi"><div class="l"><span class="sev" style="background:var(--blocker)"></span>Blocker</div><div class="v">0</div></div>
+        <div class="kpi"><div class="l"><span class="sev" style="background:var(--critical)"></span>Critical</div><div class="v">1<span class="d">−1 vs last run</span></div></div>
+        <div class="kpi"><div class="l"><span class="sev" style="background:var(--major)"></span>Major</div><div class="v">7</div></div>
+        <div class="kpi"><div class="l"><span class="sev" style="background:var(--minor)"></span>Minor</div><div class="v">3</div></div>
+        <div class="kpi"><div class="l"><span class="sev" style="background:var(--ok)"></span>Tests passed</div><div class="v">6<span class="d">of 8</span></div></div>
+      </div>
+
+      <div class="toolbar">
+        <span class="chip on">All 11</span><span class="chip">Web</span><span class="chip">Design</span><span class="chip">API</span>
+        <span class="chip">Needs review · 2</span><span class="chip">False positives</span>
+        <span style="flex:1"></span>
+        <span class="chip">Sort: Severity ▾</span>
+        <button class="btn">Send confirmed to Jira</button>
+      </div>
+
+      <div class="split">
+        <div class="card list">
+          <div class="row"><span class="badge b-critical">Critical</span><div style="min-width:0"><div class="t">API call fails: GET /orders-api → 500</div><div class="meta"><span class="mono">QL-011</span><span>Web</span><span>Functional</span></div></div><span class="conf">95%</span></div>
+          <div class="row on"><span class="badge b-major">Major</span><div style="min-width:0"><div class="t">Your cart: empty coupon is sent with no message</div><div class="meta"><span class="mono">QL-009</span><span>Web</span><span>Validation</span><span style="color:var(--ok)">✓ Confirmed</span></div></div><span class="conf">85%</span></div>
+          <div class="row"><span class="badge b-major">Major</span><div style="min-width:0"><div class="t">Login: empty form is accepted</div><div class="meta"><span class="mono">QL-008</span><span>Web</span><span>Validation</span></div></div><span class="conf">85%</span></div>
+          <div class="row"><span class="badge b-major">Major</span><div style="min-width:0"><div class="t">Pricing breaks on a 390px phone</div><div class="meta"><span class="mono">QL-005</span><span>Web</span><span>UI</span></div></div><span class="conf">85%</span></div>
+          <div class="row"><span class="badge b-major">Major</span><div style="min-width:0"><div class="t">Login · Password field: height 74 vs 52 in Figma</div><div class="meta"><span class="mono">QL-014</span><span>Design</span><span>UI</span></div></div><span class="conf">80%</span></div>
+          <div class="row"><span class="badge b-major">Major</span><div style="min-width:0"><div class="t">JavaScript error: Could not load orders</div><div class="meta"><span class="mono">QL-010</span><span>Web</span><span>Functional</span></div></div><span class="conf">80%</span></div>
+          <div class="row"><span class="badge b-minor">Minor</span><div style="min-width:0"><div class="t">About: 1 image does not load</div><div class="meta"><span class="mono">QL-001</span><span>Web</span><span>UI</span></div></div><span class="conf">90%</span></div>
+          <div class="row"><span class="badge b-minor">Minor</span><div style="min-width:0"><div class="t">Home · "Insights" text size 10.5 vs 12</div><div class="meta"><span class="mono">QL-022</span><span>Design</span><span style="color:var(--major)">Needs review</span></div></div><span class="conf" style="color:var(--major)">55%</span></div>
+        </div>
+
+        <div class="card detail">
+          <div style="display:flex;justify-content:space-between;align-items:center"><span class="mono" style="color:var(--muted);font-size:12.5px">QL-009</span><div style="display:flex;gap:6px"><span class="badge b-major">Major</span><span class="badge b-trivial">Validation</span><span class="badge b-ok">Confirmed</span></div></div>
+          <h2>Your cart: empty coupon is sent to the server with no message</h2>
+          <dl class="kv"><dt>Expected</dt><dd>Required fields are checked before the form is sent</dd><dt>Actual</dt><dd>Empty form sent (POST /cart), nothing shown</dd><dt>Found by</dt><dd>Web agent · Chromium 159 · 1440×900</dd></dl>
+          <div>
+            <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px">Steps to reproduce</div>
+            <ol class="steps"><li>Log in with the test account</li><li>Click "My cart"</li><li>Leave the coupon field empty</li><li>Click "Apply coupon"</li></ol>
+          </div>
+          <div class="shots">
+            <div class="shot"><div class="cap"><span>Before</span><span class="mono">fn-07.png</span></div><div class="phone"><div class="scr"><div class="bar" style="width:60%"></div><div class="bar" style="width:40%;opacity:.6"></div><div class="fieldm"></div><div class="bar" style="height:14px;background:var(--accent)"></div></div></div></div>
+            <div class="shot"><div class="cap"><span>After</span><span class="mono">fn-08.png</span></div><div class="phone"><div class="scr"><div class="bar" style="width:60%"></div><div class="bar" style="width:40%;opacity:.6"></div><div class="fieldm hl"></div><div class="bar" style="height:14px;background:var(--accent)"></div></div></div></div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--muted)"><div class="prog" style="flex:1"><i style="width:85%"></i></div>AI confidence 85%</div>
+          <div class="actions">
+            <button class="btn primary">Confirm bug</button>
+            <button class="btn">Mark false positive</button>
+            <button class="btn">Severity: Major ▾</button>
+            <span style="flex:1"></span>
+            <button class="btn ghost">Send to Jira ↗</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</section>
+
+<!-- ============ run ============ -->
+<section class="screen" id="s-run" hidden>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="logo"><i></i></span>QA Lens</div>
+    <div class="search">⌕ Search <kbd>⌘K</kbd></div>
+    <nav class="nav"><div class="navlabel">Workspace</div><a href="#">▦ Overview</a><a href="#" class="on">◷ Runs <span class="count">12</span></a><a href="#">⚑ All issues <span class="count">61</span></a></nav>
+    <nav class="nav"><div class="navlabel">Projects</div><a href="#"><span class="dotc" style="background:#e11d48"></span>CWC App</a><a href="#" class="sub on">Auth <span class="count">27</span></a><a href="#"><span class="dotc" style="background:#f59e0b"></span>FoodGo</a></nav>
+    <div class="me"><span class="avatar">VC</span><div style="font-size:13px;line-height:1.2"><div style="font-weight:500">Vasu</div><div style="color:var(--muted);font-size:12px">Admin</div></div></div>
+  </aside>
+  <div class="main">
+    <div class="top"><span class="crumb">CWC App / <b>Auth</b></span><span class="sp"></span><span class="pill"><span class="live"></span>Emulator · Android 16</span><span class="pill"><span class="live"></span>iPhone 17 · iOS 26.5</span></div>
+    <div class="head"><h1>Auth</h1><p>Sign in, forgot password and the home screen after login.</p></div>
+    <div class="tabs"><a href="#">Inputs</a><a href="#">Test cases<span class="n">8</span></a><a href="#" class="on">Runs<span class="n">3</span></a><a href="#">Issues<span class="n">27</span></a></div>
+    <div class="body">
+      <div class="agents">
+        <div class="card agent"><div class="ic">{ }</div><h3>API agent</h3><p>Turns approved API cases into requests and checks the answers.</p><button class="btn">Run</button></div>
+        <div class="card agent"><div class="ic">◫</div><h3>Web agent</h3><p>Crawls the site, tests forms, finds JS and network errors.</p><div class="opt"><span class="check">✓</span>Compare with Figma</div><button class="btn">Run</button></div>
+        <div class="card agent" style="outline:2px solid var(--accent);outline-offset:-1px"><div class="ic">▯</div><h3>Android agent</h3><p>app-release.apk · com.cwc v1.0</p><div class="opt"><span class="check">✓</span>Log in with test account</div><div class="opt"><span class="check">✓</span>Compare with Figma</div><button class="btn accent">Running…</button></div>
+        <div class="card agent"><div class="ic"></div><h3>iOS agent</h3><p>No build yet. Upload a simulator .zip in Inputs.</p><button class="btn" style="color:var(--faint)">Upload build</button></div>
+      </div>
+
+      <div class="card">
+        <div class="runrow" style="border-bottom:1px solid var(--line)"><span class="badge" style="background:var(--accent-soft);color:var(--accent-ink)">Running</span><div><div style="font-weight:500">Android run · today 12:01 am</div><div style="font-size:12px;color:var(--muted)">Step 34 of 50 · 15 screens · logged in as test account</div></div><div class="prog" style="width:200px"><i style="width:68%"></i></div><button class="btn ghost">Stop</button></div>
+        <div class="strip">
+          <div class="thumb"><div class="phone"><div class="scr"><div class="bar" style="height:40px;background:#e9d5e3"></div><div class="fieldm"></div><div class="fieldm"></div><div class="bar" style="height:12px;background:#bb98b2"></div></div></div><span>01 Welcome</span></div>
+          <div class="thumb"><div class="phone"><div class="scr"><div class="bar" style="height:40px;background:#e9d5e3"></div><div class="fieldm"></div><div class="bar" style="height:12px;background:#bb98b2"></div></div></div><span>05 Forgot</span></div>
+          <div class="thumb"><div class="phone"><div class="scr"><div class="bar" style="width:50%"></div><div style="display:flex;gap:3px"><i class="bar" style="flex:1;height:20px"></i><i class="bar" style="flex:1;height:20px"></i><i class="bar" style="flex:1;height:20px;background:#bb98b2"></i><i class="bar" style="flex:1;height:20px"></i></div><div class="bar" style="height:50px"></div></div></div><span>08 Hi Devang</span></div>
+          <div class="thumb"><div class="phone"><div class="scr"><div class="bar" style="width:40%"></div><div class="bar" style="height:22px"></div><div class="bar" style="height:22px"></div><div class="bar" style="height:22px"></div></div></div><span>28 Logs</span></div>
+          <div class="thumb"><div class="phone"><div class="scr" style="border-color:var(--accent)"><div class="bar" style="width:40%"></div><div class="bar" style="height:22px"></div><div class="bar" style="height:22px;background:var(--accent-soft)"></div></div></div><span style="color:var(--accent)">34 Logs · now</span></div>
+        </div>
+        <div class="timeline">
+          <div class="tl done"><span class="tm">00:01</span><span class="dot"></span><span>Installed and launched · cold start 811 ms</span></div>
+          <div class="tl done"><span class="tm">00:19</span><span class="dot"></span><span>Logged in with the test account</span></div>
+          <div class="tl done"><span class="tm">00:42</span><span class="dot"></span><span>Target screen <b>"Hi Devang"</b> found from the story</span></div>
+          <div class="tl done"><span class="tm">01:36</span><span class="dot"></span><span>Functional tests on Welcome: 6 of 6 passed</span></div>
+          <div class="tl now"><span class="tm">02:58</span><span class="dot"></span><span>Exploring "Logs" → tap "Sticky"</span></div>
+        </div>
+      </div>
+
+      <div class="card" style="overflow:hidden">
+        <table class="tbl fn">
+          <thead><tr><th>Result</th><th>Screen</th><th>Test</th><th>What happened</th></tr></thead>
+          <tbody>
+            <tr><td><span class="badge b-ok">Pass</span></td><td>Welcome</td><td>Password is hidden while typing</td><td style="color:var(--muted)">Shown as dots</td></tr>
+            <tr><td><span class="badge b-ok">Pass</span></td><td>Welcome</td><td>Eye icon shows and hides the password</td><td style="color:var(--muted)">Works</td></tr>
+            <tr><td><span class="badge b-ok">Pass</span></td><td>Welcome</td><td>Wrong password shows an error</td><td style="color:var(--muted)">Shows: "Invalid credentials"</td></tr>
+            <tr><td><span class="badge b-ok">Pass</span></td><td>Welcome</td><td>Login works with the test account</td><td style="color:var(--muted)">Opened "Hi Devang"</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+</section>
+
+
+<!-- ============ run detail ============ -->
+<section class="screen" id="s-detail" hidden>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="logo"><i></i></span>QA Lens</div>
+    <div class="search">⌕ Search <kbd>⌘K</kbd></div>
+    <nav class="nav"><div class="navlabel">Workspace</div><a href="#">▦ Overview</a><a href="#" class="on">◷ Runs <span class="count">12</span></a><a href="#">⚑ All issues <span class="count">61</span></a></nav>
+    <nav class="nav"><div class="navlabel">Projects</div><a href="#"><span class="dotc" style="background:#e11d48"></span>CWC App</a><a href="#" class="sub on">Auth <span class="count">27</span></a><a href="#"><span class="dotc" style="background:#f59e0b"></span>FoodGo</a></nav>
+    <div class="me"><span class="avatar">VC</span><div style="font-size:13px;line-height:1.2"><div style="font-weight:500">Vasu</div><div style="color:var(--muted);font-size:12px">Admin</div></div></div>
+  </aside>
+  <div class="main">
+    <div class="top">
+      <span class="crumb">CWC App / Auth / Runs / <b>Android run</b></span><span class="pill mono">run 16yg</span>
+      <span class="sp"></span>
+      <button class="btn">Open 27 issues</button><button class="btn primary">↻ Run again</button>
+    </div>
+    <div class="head">
+      <div style="display:flex;align-items:center;gap:10px"><h1>Android run</h1><span class="badge b-ok">Done</span></div>
+      <p>25 Nov, 12:01 am · 8 min 33 s · app-release.apk (com.cwc v1.0) · Android 16 emulator · logged in with the test account</p>
+    </div>
+    <div class="body">
+      <div class="phases">
+        <div class="card phase">
+          <div class="hd"><span style="font-weight:600">Explore</span><span class="badge b-ok">No crashes</span></div>
+          <div class="big">15 screens<small>in 50 steps</small></div>
+          <div class="prog"><i style="width:100%;background:var(--ok)"></i></div>
+          <div class="foot"><span>Target: "Hi Devang" (story)</span><span class="mono">6 m 22 s</span></div>
+        </div>
+        <div class="card phase">
+          <div class="hd"><span style="font-weight:600">Functional tests</span><span class="badge b-ok">All passed</span></div>
+          <div class="big">6 / 6<small>on Welcome</small></div>
+          <div class="prog"><i style="width:100%;background:var(--ok)"></i></div>
+          <div class="foot"><span>Login form, 2 fields</span><span class="mono">1 m 58 s</span></div>
+        </div>
+        <div class="card phase">
+          <div class="hd"><span style="font-weight:600">Figma compare</span><span class="badge b-major">27 differences</span></div>
+          <div class="big">4 screens<small>matched to frames</small></div>
+          <div class="prog"><i style="width:100%;background:var(--major)"></i></div>
+          <div class="foot"><span>3 major · 24 minor</span><span class="mono">31 s</span></div>
+        </div>
+      </div>
+
+      <div class="callout"><span style="color:var(--major)">⚠</span><div><b>26 of 50 steps were date taps</b> (Sun 22 … Sun 29) on Home and Logs, so the explorer ran out of steps early. Add a path in Inputs › Advanced, or raise the step limit, to reach the remaining screens.</div></div>
+
+      <div class="card">
+        <div class="sechd"><h3>Screens visited</h3><span style="font-size:12.5px;color:var(--muted)">10 of 50 frames · click a frame to open its step</span></div>
+        <div class="frames">
+          <div class="frm"><img src="assets/run/step-01.png" alt="Step 1, Welcome"><div class="n"><b>Welcome</b><span class="mono" style="color:var(--faint)">#01</span></div><div class="a">Type test email</div></div>
+          <div class="frm"><img src="assets/run/step-04.png" alt="Step 4, Welcome"><div class="n"><b>Welcome</b><span class="mono" style="color:var(--faint)">#04</span></div><div class="a">Tap "Forgot Password?"</div></div>
+          <div class="frm"><img src="assets/run/step-05.png" alt="Step 5, Forgot"><div class="n"><b>Forgot</b><span class="mono" style="color:var(--faint)">#05</span></div><div class="a">Type test email</div></div>
+          <div class="frm"><img src="assets/run/step-07.png" alt="Step 7, Welcome"><div class="n"><b>Welcome</b><span class="mono" style="color:var(--faint)">#07</span></div><div class="a">Tap "Login"</div></div>
+          <div class="frm"><img src="assets/run/step-08.png" alt="Step 8, Hi Devang"><div class="n"><b>Hi Devang</b><span class="mono" style="color:var(--faint)">#08</span></div><div class="a">Target screen</div></div>
+          <div class="frm"><img src="assets/run/step-22.png" alt="Step 22, Hi Devang"><div class="n"><b>Hi Devang</b><span class="mono" style="color:var(--faint)">#22</span></div><div class="a">Tap "Ashish, Hello"</div></div>
+          <div class="frm sel"><img src="assets/run/step-27.png" alt="Step 27, Hi Devang"><div class="n"><b>Hi Devang</b><span class="mono" style="color:var(--faint)">#27</span></div><div class="a">Tap "Logs"</div></div>
+          <div class="frm"><img src="assets/run/step-28.png" alt="Step 28, Logs"><div class="n"><b>Logs</b><span class="mono" style="color:var(--faint)">#28</span></div><div class="a">New screen</div></div>
+          <div class="frm"><img src="assets/run/step-42.png" alt="Step 42, Logs"><div class="n"><b>Logs</b><span class="mono" style="color:var(--faint)">#42</span></div><div class="a">Tap "Heavy"</div></div>
+          <div class="frm"><img src="assets/run/step-48.png" alt="Step 48, Logs"><div class="n"><b>Logs</b><span class="mono" style="color:var(--faint)">#48</span></div><div class="a">Tap "Sticky"</div></div>
+        </div>
+      </div>
+
+      <div class="two">
+        <div class="card" style="overflow:hidden">
+          <div class="sechd"><h3>Steps</h3><div class="ftabs"><span class="on">All 50</span><span>New screens 15</span><span>Errors 0</span></div></div>
+          <div class="srow"><span class="ok">✓</span><span class="num">#01</span><span>Type test email into "Enter Email"</span><span class="tag">Welcome</span><span class="tm">00:19</span><span class="chev">›</span></div>
+          <div class="srow"><span class="ok">✓</span><span class="num">#02</span><span>Type password into "Password"</span><span class="tag">Welcome</span><span class="tm">00:27</span><span class="chev">›</span></div>
+          <div class="srow"><span class="ok">✓</span><span class="num">#04</span><span>Tap "Forgot Password?"</span><span class="tag">Welcome</span><span class="tm">00:41</span><span class="chev">›</span></div>
+          <div class="srow"><span class="ok">✓</span><span class="num">#07</span><span>Tap "Login" · logged in with the test account</span><span class="tag">Welcome</span><span class="tm">01:02</span><span class="chev">›</span></div>
+          <div class="srow grp"><span>⋯</span><span class="num">#09</span><span>14 taps on date chips (Sun 22 … Sun 29)</span><span class="tag">Hi Devang</span><span class="tm">01:20</span><span class="chev">›</span></div>
+          <div class="srow"><span class="ok">✓</span><span class="num">#22</span><span>Tap "Ashish, Hello"</span><span class="tag">Hi Devang</span><span class="tm">02:55</span><span class="chev">›</span></div>
+          <div class="srow" style="background:var(--accent-soft)"><span class="ok">✓</span><span class="num">#27</span><span style="color:var(--accent-ink);font-weight:500">Tap "Logs" → opens Logs</span><span class="tag">Hi Devang</span><span class="tm">03:29</span><span class="chev">⌄</span></div>
+          <div class="expand">
+            <div><div class="cap">Before</div><img src="assets/run/step-27.png" alt="Before tapping Logs"></div>
+            <div><div class="cap">After</div><img src="assets/run/step-28.png" alt="Logs screen after the tap"></div>
+            <div style="font-size:13px;display:grid;gap:6px">
+              <div><span style="color:var(--muted)">Screen</span> Hi Devang → <b style="font-weight:500">Logs</b> (new)</div>
+              <div><span style="color:var(--muted)">Took</span> <span class="mono">7.1 s</span> incl. 2 s settle</div>
+              <div><span style="color:var(--muted)">Figma</span> paired with "Add Logs" · 70% match</div>
+              <div><span style="color:var(--muted)">Errors</span> none in the app log</div>
+            </div>
+          </div>
+          <div class="srow grp"><span>⋯</span><span class="num">#29</span><span>12 taps on date chips (Sun 22 … Sun 29)</span><span class="tag">Logs</span><span class="tm">03:44</span><span class="chev">›</span></div>
+          <div class="srow"><span class="ok">✓</span><span class="num">#42</span><span>Tap "Heavy", "Medium", "Light" … "Wet" (9 options)</span><span class="tag">Logs</span><span class="tm">05:25</span><span class="chev">›</span></div>
+        </div>
+
+        <div style="display:grid;gap:16px">
+          <div class="card" style="overflow:hidden">
+            <div class="sechd"><h3>Functional tests</h3><span class="badge b-ok">6 passed</span></div>
+            <div class="fnrow"><img src="assets/run/fn-01.png" alt=""><div><div>Password is hidden while typing</div><div class="sub2">Shown as dots</div></div><span class="badge b-ok">Pass</span></div>
+            <div class="fnrow"><img src="assets/run/fn-02.png" alt=""><div><div>Eye icon shows and hides it</div><div class="sub2">Works</div></div><span class="badge b-ok">Pass</span></div>
+            <div class="fnrow"><img src="assets/run/fn-03.png" alt=""><div><div>Empty form is blocked</div><div class="sub2">Login stays disabled</div></div><span class="badge b-ok">Pass</span></div>
+            <div class="fnrow"><img src="assets/run/fn-04.png" alt=""><div><div>Invalid email is rejected</div><div class="sub2">Shows "Incorrect Email"</div></div><span class="badge b-ok">Pass</span></div>
+            <div class="fnrow"><img src="assets/run/fn-05.png" alt=""><div><div>Wrong password shows an error</div><div class="sub2">Shows "Invalid credentials"</div></div><span class="badge b-ok">Pass</span></div>
+            <div class="fnrow" style="border-bottom:0"><img src="assets/run/fn-06.png" alt=""><div><div>Login works with the test account</div><div class="sub2">Opened "Hi Devang"</div></div><span class="badge b-ok">Pass</span></div>
+          </div>
+          <div class="card" style="overflow:hidden">
+            <div class="sechd"><h3>Figma compare</h3><span style="font-size:12.5px;color:var(--muted)">match · differences</span></div>
+            <div class="cmp"><span>Welcome ↔ Login</span><span class="mono" style="color:var(--muted)">98%</span><span class="badge b-major">8</span></div>
+            <div class="cmp"><span>Forgot ↔ Forgot Password</span><span class="mono" style="color:var(--muted)">98%</span><span class="badge b-minor">4</span></div>
+            <div class="cmp"><span>Hi Devang ↔ Home <span style="color:var(--major);font-size:12px">needs review</span></span><span class="mono" style="color:var(--muted)">63%</span><span class="badge b-minor">2</span></div>
+            <div class="cmp" style="border-bottom:0"><span>Logs ↔ Add Logs <span style="color:var(--major);font-size:12px">needs review</span></span><span class="mono" style="color:var(--muted)">70%</span><span class="badge b-major">13</span></div>
+          </div>
+          <div class="card logbar"><span>Full log · 63 lines</span><button class="btn">Show log</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</section>
+
+<!-- ============ login ============ -->
+<section class="screen" id="s-login" hidden>
+<div class="login">
+  <div class="l">
+    <div class="brand" style="padding:0"><span class="logo"><i></i></span>QA Lens</div>
+    <form onsubmit="return false">
+      <div><h1>Sign in</h1><p style="margin:6px 0 0;color:var(--muted)">Use your work account. Ask an admin if you don't have one.</p></div>
+      <div><div class="lab">Email</div><div class="inp">name@appinventiv.com</div></div>
+      <div><div class="lab" style="display:flex;justify-content:space-between">Password <span style="color:var(--muted);font-weight:400">Forgot?</span></div><div class="inp">••••••••••</div></div>
+      <button class="btn primary" style="height:38px;justify-content:center">Sign in</button>
+    </form>
+    <div class="quote">Local deployment · v0.4</div>
+  </div>
+  <div class="r">
+    <div style="font-size:13px;color:var(--muted)">Last night's runs</div>
+    <div class="card mini">
+      <div class="row2"><span class="badge b-blocker">Blocker</span><span>iOS app crashes on "Today's offers"</span></div>
+      <div class="row2"><span class="badge b-major">Major</span><span>Cart sends an empty coupon</span></div>
+      <div class="row2"><span class="badge b-minor">Minor</span><span>Login button #bb98b2 vs #a98fad</span></div>
+    </div>
+    <div class="card mini">
+      <div class="row2" style="justify-content:space-between"><span>Android · Auth</span><span class="badge b-ok">6/6 passed</span></div>
+      <div class="row2" style="justify-content:space-between"><span>Web · Cart &amp; coupon</span><span class="badge b-major">2 failed</span></div>
+      <div class="row2" style="justify-content:space-between"><span>iOS · Address</span><span class="badge b-major">1 failed</span></div>
+    </div>
+  </div>
+</div>
+</section>
+</div>
+
+<script>
+const set=(attr,val)=>document.querySelectorAll(`[data-${attr}]`).forEach(b=>b.setAttribute("aria-pressed",String(b.dataset[attr]===val)));
+document.querySelectorAll("[data-s]").forEach(b=>b.onclick=()=>{document.querySelectorAll(".screen").forEach(s=>s.hidden=s.id!=="s-"+b.dataset.s);set("s",b.dataset.s)});
+document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{document.documentElement.dataset.theme=b.dataset.t;set("t",b.dataset.t)});
+</script>
+</body>
+</html>

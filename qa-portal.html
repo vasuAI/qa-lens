@@ -1,0 +1,501 @@
+<title>QA Lens Portal</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: concept brief on top, a clickable mock of the portal in the middle, build details below */
+:root{
+  --bg:#F3F6F7; --surface:#FFFFFF; --surface-2:#F8FAFB; --ink:#14212B; --muted:#5B6B76; --line:#DDE3E7;
+  --accent:#0E7C86; --accent-ink:#FFFFFF; --accent-soft:#E1F2F3;
+  --blocker:#B42318; --critical:#C2410C; --major:#A16207; --minor:#2F6FB5; --trivial:#6B7780;
+  --ok:#15803D; --figma:#F25C05; --actual:#FF8A3D;
+  --f-display:"Space Grotesk",system-ui,sans-serif; --f-body:"Inter",system-ui,sans-serif; --f-mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0D1418; --surface:#141E24; --surface-2:#18242B; --ink:#E5ECF0; --muted:#93A3AE; --line:#26343D;
+  --accent:#3FB8C2; --accent-ink:#06191B; --accent-soft:#12353A;
+  --blocker:#F97066; --critical:#FB8C4A; --major:#E3B341; --minor:#6CA6E8; --trivial:#9AA6AF; --ok:#4ADE80;
+  color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0D1418; --surface:#141E24; --surface-2:#18242B; --ink:#E5ECF0; --muted:#93A3AE; --line:#26343D;
+  --accent:#3FB8C2; --accent-ink:#06191B; --accent-soft:#12353A;
+  --blocker:#F97066; --critical:#FB8C4A; --major:#E3B341; --minor:#6CA6E8; --trivial:#9AA6AF; --ok:#4ADE80;
+  color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.55}
+.wrap{max-width:1180px;margin:0 auto;padding-block:40px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:56px}
+h1,h2,h3{font-family:var(--f-display);text-wrap:balance;margin:0;line-height:1.15}
+h1{font-size:clamp(30px,5vw,44px);font-weight:700;letter-spacing:-.01em}
+h2{font-size:26px;font-weight:600}
+h3{font-size:17px;font-weight:600}
+p{margin:0}
+.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);font-weight:600}
+.lede{color:var(--muted);max-width:68ch;font-size:16.5px}
+.mono{font-family:var(--f-mono);font-size:12.5px}
+section{display:grid;gap:20px}
+.sec-head{display:grid;gap:6px}
+.sec-head p{color:var(--muted);max-width:70ch}
+
+/* hero */
+.hero{display:grid;gap:14px}
+.promise{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
+.promise span{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13.5px}
+.promise b{color:var(--accent)}
+
+/* pipeline */
+.pipe{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.step{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;display:grid;gap:8px;align-content:start;position:relative}
+.step .n{font-family:var(--f-mono);font-size:12px;color:var(--accent)}
+.step p{color:var(--muted);font-size:13.5px}
+.step .who{font-size:12px;font-weight:600;color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:2px 8px;justify-self:start}
+.step.human .who{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
+@media (max-width:900px){.pipe{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:520px){.pipe{grid-template-columns:minmax(0,1fr)}}
+
+/* app mock */
+.app{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 12px 40px -18px rgba(10,30,40,.35)}
+.chrome{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--surface-2)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--line)}
+.url{margin-left:10px;font-family:var(--f-mono);font-size:12px;color:var(--muted);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:3px 10px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app-body{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:620px}
+.side{border-right:1px solid var(--line);padding:16px 12px;display:grid;gap:18px;align-content:start;background:var(--surface-2)}
+.brand{font-family:var(--f-display);font-weight:700;font-size:18px;display:flex;align-items:center;gap:8px;padding:0 6px}
+.brand i{width:22px;height:22px;border-radius:6px;background:var(--accent);display:inline-block;position:relative}
+.brand i::after{content:"";position:absolute;inset:6px;border:2px solid var(--accent-ink);border-radius:50%}
+.side small{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:0 6px;font-weight:600}
+.nav{display:grid;gap:2px}
+.nav div{padding:7px 8px;border-radius:6px;font-size:13.5px;display:flex;justify-content:space-between;gap:8px;color:var(--muted)}
+.nav div.on{background:var(--accent-soft);color:var(--ink);font-weight:600}
+.nav em{font-style:normal;font-family:var(--f-mono);font-size:11px}
+.main{padding:18px 20px;display:grid;gap:16px;align-content:start;min-width:0}
+.mhead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:end;gap:12px}
+.crumb{font-size:12.5px;color:var(--muted)}
+.mhead h3{font-size:20px}
+.btn{font:inherit;font-size:13px;font-weight:600;border-radius:7px;padding:7px 12px;border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.btn:hover{border-color:var(--accent)}
+.btn:focus-visible,.tab:focus-visible,.chip:focus-visible,.irow:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);overflow-x:auto}
+.tab{font:inherit;font-size:13.5px;background:none;border:0;border-bottom:2px solid transparent;padding:9px 12px;color:var(--muted);cursor:pointer;white-space:nowrap}
+.tab.on{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+.tab span{font-family:var(--f-mono);font-size:11px;color:var(--accent);margin-right:6px}
+.panel[hidden]{display:none}
+
+/* inputs */
+.inputs{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.icard{border:1px solid var(--line);border-radius:9px;padding:14px;display:grid;gap:6px;background:var(--surface)}
+.icard .t{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600;font-size:14px}
+.icard p{font-size:13px;color:var(--muted)}
+.status{font-size:11.5px;font-weight:600;border-radius:999px;padding:2px 8px;white-space:nowrap}
+.status.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
+.status.warn{color:var(--major);background:color-mix(in srgb,var(--major) 14%,transparent)}
+.story{border:1px dashed var(--line);border-radius:9px;padding:14px;background:var(--surface-2);display:grid;gap:8px}
+.story ul{margin:0;padding-left:18px;font-size:13.5px;color:var(--muted)}
+
+/* table */
+.tablebox{overflow-x:auto;border:1px solid var(--line);border-radius:9px}
+table{border-collapse:collapse;width:100%;font-size:13.5px;min-width:640px}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:600;background:var(--surface-2)}
+tr:last-child td{border-bottom:0}
+.tag{font-size:11.5px;border:1px solid var(--line);border-radius:5px;padding:1px 6px;white-space:nowrap}
+
+/* runs */
+.runs{display:grid;gap:10px}
+.run{display:grid;grid-template-columns:150px minmax(0,1fr) 120px;gap:14px;align-items:center;border:1px solid var(--line);border-radius:9px;padding:12px 14px}
+.run b{font-size:14px}
+.run small{display:block;color:var(--muted);font-size:12px}
+.bar{height:8px;border-radius:99px;background:var(--surface-2);border:1px solid var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:99px}
+.run .r{text-align:right;font-family:var(--f-mono);font-size:12px;color:var(--muted)}
+@media (max-width:600px){.run{grid-template-columns:minmax(0,1fr)}.run .r{text-align:left}}
+
+/* issues */
+.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.kpi{border:1px solid var(--line);border-radius:9px;padding:10px 12px;border-top:3px solid var(--c)}
+.kpi b{font-family:var(--f-display);font-size:24px;display:block;font-variant-numeric:tabular-nums}
+.kpi span{font-size:12px;color:var(--muted)}
+@media (max-width:700px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:12.5px;border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;padding:4px 10px;cursor:pointer}
+.chip.on{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.issues{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:14px}
+@media (max-width:980px){.issues{grid-template-columns:minmax(0,1fr)}}
+.ilist{display:grid;gap:6px;align-content:start}
+.irow{display:grid;grid-template-columns:4px minmax(0,1fr) auto;gap:10px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:9px 10px 9px 0;cursor:pointer;background:var(--surface);text-align:left;font:inherit;color:inherit;width:100%}
+.irow .stripe{height:100%;min-height:36px;border-radius:0 3px 3px 0;background:var(--c)}
+.irow.on{border-color:var(--accent);background:var(--accent-soft)}
+.irow .tt{font-size:13.5px;font-weight:500;line-height:1.35}
+.irow .meta{font-size:12px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap;margin-top:2px}
+.sev{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--c)}
+.conf{font-family:var(--f-mono);font-size:12px;color:var(--muted);text-align:right}
+.conf.low{color:var(--major)}
+.detail{border:1px solid var(--line);border-radius:10px;padding:16px;display:grid;gap:14px;align-content:start;background:var(--surface)}
+.dhead{display:grid;gap:6px}
+.dhead h3{font-size:17px}
+.pills{display:flex;flex-wrap:wrap;gap:6px}
+.pill{font-size:11.5px;font-weight:600;border-radius:5px;padding:2px 8px;background:var(--surface-2);border:1px solid var(--line)}
+.pill.sevp{color:var(--c);border-color:color-mix(in srgb,var(--c) 40%,transparent);background:color-mix(in srgb,var(--c) 10%,transparent)}
+.ev{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.evbox{border:1px solid var(--line);border-radius:8px;padding:10px;display:grid;gap:8px;background:var(--surface-2)}
+.evbox small{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600}
+.phone{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:12px;display:grid;gap:8px}
+.ln{height:7px;border-radius:4px;background:var(--line)}
+.fakebtn{border-radius:8px;color:#fff;font-size:12px;font-weight:600;display:grid;place-items:center;position:relative}
+.anno{font-family:var(--f-mono);font-size:11px;color:var(--blocker)}
+pre{margin:0;font-family:var(--f-mono);font-size:12px;line-height:1.5;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:10px;overflow-x:auto;white-space:pre}
+.cmp{display:grid;grid-template-columns:auto 1fr 1fr;gap:4px 12px;font-size:13px}
+.cmp b{font-weight:600}
+.cmp .h{font-size:11px;text-transform:uppercase;color:var(--muted);letter-spacing:.06em}
+ol.steps{margin:0;padding-left:20px;font-size:13.5px;display:grid;gap:3px}
+.meter{display:grid;gap:4px}
+.meter .bar i{background:var(--c,var(--accent))}
+.meter span{font-size:12px;color:var(--muted)}
+.dactions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.toast{font-size:12.5px;color:var(--ok);font-weight:600}
+@media (max-width:760px){
+  .app-body{grid-template-columns:minmax(0,1fr)}
+  .side{display:none}
+  .ev{grid-template-columns:1fr}
+}
+
+/* details */
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+@media (max-width:900px){.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:620px){.grid2,.grid4{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;display:grid;gap:10px;align-content:start}
+.card ul{margin:0;padding-left:18px;font-size:13.5px;color:var(--muted);display:grid;gap:4px}
+.card .k{font-family:var(--f-mono);font-size:12px;color:var(--accent)}
+.acc{display:grid;gap:10px}
+.arow{display:grid;grid-template-columns:200px minmax(0,1fr) 80px;gap:14px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:12px 14px}
+.arow b{font-size:14px}
+.arow small{display:block;font-size:12.5px;color:var(--muted)}
+.range{position:relative;height:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:99px}
+.range i{position:absolute;top:-1px;bottom:-1px;background:var(--accent);border-radius:99px;opacity:.85}
+.ticks{display:grid;grid-template-columns:200px minmax(0,1fr) 80px;gap:14px;font-family:var(--f-mono);font-size:11px;color:var(--muted);padding:0 15px}
+.ticks div{display:flex;justify-content:space-between}
+.arow .v{font-family:var(--f-mono);font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
+@media (max-width:640px){.arow,.ticks{grid-template-columns:minmax(0,1fr)}.ticks>span{display:none}.ticks>span:last-child{display:none}.arow .v{text-align:left}}
+.note{font-size:13px;color:var(--muted)}
+.sevtable td:first-child{white-space:nowrap;font-weight:700}
+.phase{display:grid;gap:8px}
+.phase .when{font-family:var(--f-mono);font-size:12px;color:var(--muted)}
+.risk{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--surface)}
+.risk>div{padding:12px 14px;border-bottom:1px solid var(--line);font-size:13.5px}
+.risk>div:nth-child(odd){font-weight:600}
+.risk>div:nth-child(even){color:var(--muted)}
+.risk>div:nth-last-child(-n+2){border-bottom:0}
+@media (max-width:560px){.risk{grid-template-columns:minmax(0,1fr)}.risk>div:nth-child(odd){border-bottom:0;padding-bottom:2px}}
+@media (prefers-reduced-motion:no-preference){.bar i{transition:width .6s ease}}
+</style>
+
+<div class="wrap">
+
+<header class="hero">
+  <div class="eyebrow">Product concept · AI-assisted manual QA</div>
+  <h1>QA Lens: one portal for story, API, web, mobile and Figma checks</h1>
+  <p class="lede">The team uploads a module's user story, API spec, staging URL, APK and Figma link. AI writes the test cases, a QA approves them, agents run them, and the portal returns one report with issues sorted by severity. The aim is to remove the repetitive half of manual QA. QA engineers still review and approve the results.</p>
+  <div class="promise">
+    <span>Target effort saved: <b>40–60%</b></span>
+    <span>Human approval at <b>2 checkpoints</b></span>
+    <span>Every issue has <b>evidence + confidence</b></span>
+  </div>
+</header>
+
+<section>
+  <div class="sec-head"><div class="eyebrow">How it flows</div><h2>Five stages for each module</h2></div>
+  <div class="pipe">
+    <div class="step"><span class="n">1 · Inputs</span><h3>Upload the module</h3><p>Story + acceptance criteria, Swagger/Postman, staging URL + test login, APK, Figma frames.</p><span class="who">PM / Dev</span></div>
+    <div class="step"><span class="n">2 · Test cases</span><h3>AI drafts the cases</h3><p>Positive, negative and edge cases mapped to each acceptance criterion.</p><span class="who">AI</span></div>
+    <div class="step human"><span class="n">3 · Review</span><h3>QA approves</h3><p>Edit, delete or add cases. Only approved cases run.</p><span class="who">QA checkpoint</span></div>
+    <div class="step"><span class="n">4 · Run</span><h3>Agents execute</h3><p>API, web, mobile and design agents run in parallel and collect screenshots, logs and video.</p><span class="who">AI agents</span></div>
+    <div class="step human"><span class="n">5 · Report</span><h3>Triage and push</h3><p>QA confirms the issues, adjusts severity and sends them to Jira in one click.</p><span class="who">QA checkpoint</span></div>
+  </div>
+</section>
+
+<section>
+  <div class="sec-head"><div class="eyebrow">Portal preview</div><h2>What the QA engineer sees</h2><p>A clickable mock with sample data for a "Checkout &amp; Payment" module in a food-delivery app. Switch tabs and click any issue to see its detail.</p></div>
+
+  <div class="app">
+    <div class="chrome"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="url">qalens.app/projects/foodgo/checkout-payment</span></div>
+    <div class="app-body">
+      <aside class="side">
+        <div class="brand"><i></i>QA Lens</div>
+        <div class="nav"><small>Project · FoodGo</small>
+          <div>Login &amp; OTP <em>✓</em></div>
+          <div>Restaurant listing <em>✓</em></div>
+          <div>Cart <em>3</em></div>
+          <div class="on">Checkout &amp; Payment <em>7</em></div>
+          <div>Order tracking <em>—</em></div>
+          <div>Profile <em>—</em></div>
+        </div>
+        <div class="nav"><small>Workspace</small>
+          <div>All runs</div><div>Jira sync</div><div>Settings</div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <div class="mhead">
+          <div><div class="crumb">FoodGo › Sprint 14 › Module</div><h3>Checkout &amp; Payment</h3></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="b-rerun">Re-run</button><button class="btn primary" id="b-export">Export report</button></div>
+        </div>
+        <div class="tabs" role="tablist">
+          <button class="tab" role="tab" data-tab="inputs" id="t-inputs"><span>1</span>Inputs</button>
+          <button class="tab" role="tab" data-tab="cases" id="t-cases"><span>2</span>Test cases</button>
+          <button class="tab" role="tab" data-tab="runs" id="t-runs"><span>3</span>Run</button>
+          <button class="tab on" role="tab" data-tab="issues" id="t-issues"><span>4</span>Issues report</button>
+        </div>
+
+        <!-- INPUTS -->
+        <div class="panel" data-panel="inputs" hidden>
+          <div style="display:grid;gap:14px">
+            <div class="story">
+              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>User story · FG-231</b><span class="status ok">Synced from Jira</span></div>
+              <p style="font-size:14px">As a customer, I want to apply a coupon and pay by card or UPI so that I can place my order quickly.</p>
+              <ul>
+                <li>AC1: A valid coupon reduces the total and shows the saving.</li>
+                <li>AC2: An expired or invalid coupon shows an inline error and the total stays the same.</li>
+                <li>AC3: The Pay button is disabled while payment is processing.</li>
+                <li>AC4: A failed payment shows a retry option and does not create an order.</li>
+              </ul>
+            </div>
+            <div class="inputs">
+              <div class="icard"><div class="t">API spec <span class="status ok">42 endpoints</span></div><p>openapi.yaml · staging base URL and test token set</p></div>
+              <div class="icard"><div class="t">Web app <span class="status ok">Reachable</span></div><p>staging.foodgo.test · test user qa_user_01</p></div>
+              <div class="icard"><div class="t">Android APK <span class="status ok">v2.3.1</span></div><p>Runs on Pixel 7 · Android 13 and 14 emulators</p></div>
+              <div class="icard"><div class="t">Figma <span class="status ok">14 frames</span></div><p>Checkout v3 page · styles and tokens imported</p></div>
+              <div class="icard"><div class="t">Test data <span class="status warn">2 missing</span></div><p>Add an expired coupon code and a failing test card</p></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- CASES -->
+        <div class="panel" data-panel="cases" hidden>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <p class="note">AI drafted 24 cases from 4 acceptance criteria. 19 approved, 5 waiting for review.</p>
+            <button class="btn primary" id="b-approve">Approve selected</button>
+          </div>
+          <div class="tablebox" style="margin-top:12px">
+            <table>
+              <thead><tr><th>ID</th><th>Scenario</th><th>Type</th><th>Covers</th><th>Surface</th><th>Status</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">TC-01</td><td>Apply valid coupon FLAT50, total drops by ₹50</td><td><span class="tag">Positive</span></td><td>AC1</td><td>Web, App, API</td><td><span class="status ok">Approved</span></td></tr>
+                <tr><td class="mono">TC-02</td><td>Apply expired coupon, inline error, total unchanged</td><td><span class="tag">Negative</span></td><td>AC2</td><td>Web, App, API</td><td><span class="status ok">Approved</span></td></tr>
+                <tr><td class="mono">TC-03</td><td>Coupon with leading/trailing spaces is accepted</td><td><span class="tag">Edge</span></td><td>AC1</td><td>API</td><td><span class="status warn">Review</span></td></tr>
+                <tr><td class="mono">TC-07</td><td>Double-click Pay, only one payment request sent</td><td><span class="tag">Edge</span></td><td>AC3</td><td>Web, App</td><td><span class="status ok">Approved</span></td></tr>
+                <tr><td class="mono">TC-11</td><td>Card declined, retry shown, no order in DB</td><td><span class="tag">Negative</span></td><td>AC4</td><td>Web, API</td><td><span class="status ok">Approved</span></td></tr>
+                <tr><td class="mono">TC-15</td><td>Checkout screen matches Figma frame "Checkout / Default"</td><td><span class="tag">Design</span></td><td>—</td><td>Web, App</td><td><span class="status ok">Approved</span></td></tr>
+                <tr><td class="mono">TC-19</td><td>Keyboard open on address field, field stays visible</td><td><span class="tag">Edge</span></td><td>—</td><td>App</td><td><span class="status warn">Review</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- RUNS -->
+        <div class="panel" data-panel="runs" hidden>
+          <div class="runs">
+            <div class="run"><div><b>API agent</b><small>Schema, status, validation, auth</small></div><div class="bar"><i style="width:100%"></i></div><div class="r">38/38 · 2m 10s</div></div>
+            <div class="run"><div><b>Web agent</b><small>Playwright, Chrome + Safari</small></div><div class="bar"><i style="width:100%"></i></div><div class="r">24/24 · 9m 42s</div></div>
+            <div class="run"><div><b>Mobile agent</b><small>Appium, 2 emulators</small></div><div class="bar"><i style="width:100%"></i></div><div class="r">18/18 · 16m 05s</div></div>
+            <div class="run"><div><b>Design agent</b><small>Figma vs web and app screens</small></div><div class="bar"><i style="width:100%"></i></div><div class="r">9 screens · 3m 30s</div></div>
+          </div>
+          <p class="note" style="margin-top:12px">Each run saves screenshots, a screen recording, console and network logs, and the API request/response for every step. That evidence is attached to the issue.</p>
+        </div>
+
+        <!-- ISSUES -->
+        <div class="panel" data-panel="issues">
+          <div style="display:grid;gap:14px">
+            <div class="kpis" id="kpis"></div>
+            <div class="chips" id="chips"></div>
+            <div class="issues">
+              <div class="ilist" id="ilist"></div>
+              <div class="detail" id="detail" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="sec-head"><div class="eyebrow">Under the hood</div><h2>What each agent checks</h2></div>
+  <div class="grid4">
+    <div class="card"><span class="k">API agent</span><h3>Contract and logic</h3><ul><li>Status codes and response schema against Swagger</li><li>Required fields, types, boundary values</li><li>Auth: missing or expired token, wrong role</li><li>Response time thresholds</li></ul></div>
+    <div class="card"><span class="k">Web agent</span><h3>Real user flows</h3><ul><li>Playwright drives the browser and the model decides the next step</li><li>Checks the expected result after each step</li><li>Collects console errors and failed network calls</li><li>Cross-browser and responsive widths</li></ul></div>
+    <div class="card"><span class="k">Mobile agent</span><h3>APK on emulators</h3><ul><li>Appium on Android emulators (iOS later)</li><li>Keyboard overlap, back button, rotation, offline</li><li>Crash and ANR logs from logcat</li><li>Slowest and most costly part to run</li></ul></div>
+    <div class="card"><span class="k">Design agent</span><h3>Figma vs build</h3><ul><li>Reads Figma tokens through the API: colors, fonts, spacing, radius</li><li>Compares them with the DOM's computed styles, which is more precise than comparing pixels</li><li>Vision model flags missing or misplaced elements</li><li>Ignores a 1–2px tolerance to cut noise</li></ul></div>
+  </div>
+</section>
+
+<section>
+  <div class="sec-head"><div class="eyebrow">Expected accuracy</div><h2>How often the AI gets it right, by area</h2><p>Ranges are planning estimates, not measured results. Validate them on 2–3 real past projects where the actual bugs are already known.</p></div>
+  <div class="acc">
+    <div class="ticks"><span></span><div><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div><span></span></div>
+    <div id="accrows" class="acc"></div>
+  </div>
+  <p class="note">The biggest risk is false positives. If 4 out of 10 reported bugs are wrong, QA will stop trusting the tool. Issues below 75% confidence go to a "Needs review" bucket and never go straight to Jira.</p>
+</section>
+
+<section>
+  <div class="sec-head"><div class="eyebrow">Severity rules</div><h2>How the AI picks a severity</h2><p>The model applies written rules instead of judging freely. QA overrides are saved and used to tune the rules for each project.</p></div>
+  <div class="tablebox">
+    <table class="sevtable">
+      <thead><tr><th>Severity</th><th>Rule</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td style="color:var(--blocker)">Blocker</td><td>Main flow cannot be completed, crash, data loss, or a 5xx error on a core API</td><td>Order API returns 500, so no order can be placed</td></tr>
+        <tr><td style="color:var(--critical)">Critical</td><td>Wrong money, security or data result, or a duplicate transaction</td><td>Double-click on Pay creates two orders</td></tr>
+        <tr><td style="color:var(--major)">Major</td><td>A feature works wrongly but a workaround exists, or a clear visual mismatch on a key screen</td><td>Address field hidden behind the keyboard</td></tr>
+        <tr><td style="color:var(--minor)">Minor</td><td>Small visual or validation gap that does not stop the user</td><td>Card radius 8px instead of 12px</td></tr>
+        <tr><td style="color:var(--trivial)">Trivial</td><td>Typos and cosmetic text issues</td><td>"Delievery" instead of "Delivery"</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <div class="sec-head"><div class="eyebrow">Build</div><h2>Stack and rollout</h2></div>
+  <div class="grid2">
+    <div class="card"><h3>Tech stack</h3><ul>
+      <li><b>Portal:</b> Next.js, Postgres, file storage for APKs and evidence</li>
+      <li><b>Jobs:</b> a queue (BullMQ or Celery) with workers for each agent</li>
+      <li><b>AI:</b> Claude Sonnet 5.5 for running cases, Opus 5.5 for test design and severity; vision for screenshots</li>
+      <li><b>Automation:</b> Playwright (web), Appium with Android emulators (mobile), Figma REST API</li>
+      <li><b>Integrations:</b> Jira, Slack, and a CI hook to run after every staging deploy</li>
+    </ul></div>
+    <div class="card"><h3>Rollout</h3>
+      <div class="phase"><span class="when">Phase 1 · 4–6 weeks</span><p>Story to test cases, API agent, issue report, Jira export. High accuracy, quick value.</p></div>
+      <div class="phase"><span class="when">Phase 2 · +6 weeks</span><p>Web agent and design agent (Figma vs web).</p></div>
+      <div class="phase"><span class="when">Phase 3 · +8 weeks</span><p>Mobile agent on Android, then iOS, and learning from QA feedback.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="sec-head"><div class="eyebrow">Risks</div><h2>What can go wrong and the plan for each</h2></div>
+  <div class="risk">
+    <div>False positives erode trust</div><div>Confidence score on every issue, a "Needs review" bucket, and a "Mark false positive" button that feeds back into the rules.</div>
+    <div>OTP, captcha and payment gateways block agents</div><div>Test-mode bypass flags on staging, fixed OTPs for test users, and payment-provider sandbox cards.</div>
+    <div>Flaky web and mobile runs</div><div>Automatic retry, then the issue is only reported if it reproduces on 2 of 3 attempts.</div>
+    <div>Client data and credentials</div><div>Staging only, encrypted secrets, per-project isolation, and no production URLs allowed.</div>
+    <div>AI cost per run</div><div>Smaller model for routine steps, caching of specs and stories, and re-running only the modules that changed.</div>
+  </div>
+</section>
+
+</div>
+
+<script>
+const SEV = {blocker:'Blocker',critical:'Critical',major:'Major',minor:'Minor',trivial:'Trivial'};
+const issues = [
+  {id:'QL-142',sev:'blocker',cat:'API',surface:'API',conf:96,title:'POST /orders returns 500 when an expired coupon is applied',
+   expected:'422 with error "Coupon expired" and the order is not created',
+   actual:'500 Internal Server Error, empty body',
+   steps:['Add any item to the cart','Call POST /orders with coupon "OLD20" (expired 01 Nov)','Check the response'],
+   ev:{type:'api',req:'POST /v1/orders\n{\n  "cartId": "c_8812",\n  "coupon": "OLD20",\n  "payment": "card"\n}',res:'HTTP/1.1 500 Internal Server Error\ncontent-length: 0\nx-trace-id: 7f2a9c1e'},case:'TC-02'},
+  {id:'QL-143',sev:'critical',cat:'Functional',surface:'Web',conf:88,title:'Double-click on Pay creates two orders',
+   expected:'Pay button disables after the first click, one order created',
+   actual:'Two POST /orders calls sent within 180ms, two orders in My Orders',
+   steps:['Open checkout with 1 item','Double-click "Pay ₹349"','Open My Orders'],
+   ev:{type:'log',text:'12:04:11.203  POST /v1/orders  201  (order #88121)\n12:04:11.381  POST /v1/orders  201  (order #88122)\nbutton[data-test=pay] disabled=false after first click'},case:'TC-07'},
+  {id:'QL-144',sev:'major',cat:'Design',surface:'Web',conf:81,title:'"Place order" button color and height differ from Figma',
+   expected:'Fill #F25C05, height 48px, radius 12px (Figma: Checkout / Default)',
+   actual:'Fill #FF8A3D, height 44px, radius 12px',
+   steps:['Open checkout on 1440px width','Compare with Figma frame "Checkout / Default"'],
+   ev:{type:'design',rows:[['Fill','#F25C05','#FF8A3D'],['Height','48px','44px'],['Radius','12px','12px ✓']]},case:'TC-15'},
+  {id:'QL-145',sev:'major',cat:'Functional',surface:'Android',conf:74,title:'Address field is hidden behind the keyboard on Android 13',
+   expected:'Screen scrolls so the focused field stays visible',
+   actual:'Field sits under the keyboard; user types without seeing it',
+   steps:['Open checkout on Pixel 7, Android 13','Tap "Flat / House no."','Observe field position'],
+   ev:{type:'log',text:'Device: Pixel 7 emulator · Android 13\nwindowSoftInputMode = adjustNothing\nField bottom y=1912, keyboard top y=1540'},case:'TC-19'},
+  {id:'QL-146',sev:'minor',cat:'Design',surface:'Android',conf:69,title:'Coupon card corner radius is 8px instead of 12px',
+   expected:'Radius 12px',actual:'Radius about 8px (measured from screenshot)',
+   steps:['Open checkout in the app','Compare the coupon card with Figma'],
+   ev:{type:'design',rows:[['Radius','12px','~8px'],['Padding','16px','16px ✓'],['Border','#E4E7EC','#E4E7EC ✓']]},case:'TC-15'},
+  {id:'QL-147',sev:'minor',cat:'Validation',surface:'API',conf:90,title:'Phone number with 9 digits is accepted',
+   expected:'400 with "Enter a valid 10-digit number"',actual:'200 OK and the number is saved',
+   steps:['PATCH /v1/profile with phone "987654321"'],
+   ev:{type:'api',req:'PATCH /v1/profile\n{ "phone": "987654321" }',res:'HTTP/1.1 200 OK\n{ "phone": "987654321" }'},case:'TC-21'},
+  {id:'QL-148',sev:'trivial',cat:'Content',surface:'Web, Android',conf:98,title:'Typo "Delievery fee" in the bill summary',
+   expected:'"Delivery fee"',actual:'"Delievery fee"',steps:['Open checkout','Read the bill summary'],
+   ev:{type:'log',text:'Text node: "Delievery fee"\nFound in: web checkout, Android checkout\nFigma text: "Delivery fee"'},case:'TC-15'}
+];
+let filter='all', selected='QL-142';
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function renderKpis(){
+  $('#kpis').innerHTML=Object.keys(SEV).map(k=>{
+    const n=issues.filter(i=>i.sev===k).length;
+    return `<div class="kpi" style="--c:var(--${k})"><b>${n}</b><span>${SEV[k]}</span></div>`}).join('');
+}
+function renderChips(){
+  const opts=[['all','All 7'],...Object.keys(SEV).map(k=>[k,SEV[k]]),['review','Needs review']];
+  $('#chips').innerHTML=opts.map(([k,l])=>`<button class="chip ${filter===k?'on':''}" data-f="${k}" id="chip-${k}">${l}</button>`).join('');
+}
+function visible(){
+  if(filter==='all')return issues;
+  if(filter==='review')return issues.filter(i=>i.conf<75);
+  return issues.filter(i=>i.sev===filter);
+}
+function renderList(){
+  const v=visible();
+  if(!v.some(i=>i.id===selected)&&v.length)selected=v[0].id;
+  $('#ilist').innerHTML=v.map(i=>`
+    <button class="irow ${i.id===selected?'on':''}" data-id="${i.id}" style="--c:var(--${i.sev})" id="row-${i.id}">
+      <span class="stripe"></span>
+      <span><span class="tt">${esc(i.title)}</span>
+        <span class="meta"><span class="sev">${SEV[i.sev]}</span><span class="mono">${i.id}</span><span>${i.cat}</span><span>${i.surface}</span></span></span>
+      <span class="conf ${i.conf<75?'low':''}">${i.conf}%</span>
+    </button>`).join('') || '<p class="note">No issues in this filter.</p>';
+  renderDetail();
+}
+function evidence(i){
+  const e=i.ev;
+  if(e.type==='api')return `<div class="ev"><div class="evbox"><small>Request</small><pre>${esc(e.req)}</pre></div><div class="evbox"><small>Response</small><pre>${esc(e.res)}</pre></div></div>`;
+  if(e.type==='design'){
+    const h=i.id==='QL-144';
+    return `<div class="ev">
+      <div class="evbox"><small>Figma</small><div class="phone"><div class="ln" style="width:60%"></div><div class="ln" style="width:85%"></div><div class="ln" style="width:40%"></div>
+        <div class="fakebtn" style="background:var(--figma);height:${h?40:30}px;border-radius:${h?10:10}px">Place order</div></div></div>
+      <div class="evbox"><small>Actual build</small><div class="phone"><div class="ln" style="width:60%"></div><div class="ln" style="width:85%"></div><div class="ln" style="width:40%"></div>
+        <div class="fakebtn" style="background:var(--actual);height:${h?34:30}px;border-radius:${h?10:6}px;outline:2px dashed var(--blocker);outline-offset:3px">Place order</div><span class="anno">${h?'color + height differ':'radius differs'}</span></div></div>
+    </div>
+    <div class="cmp"><span class="h">Property</span><span class="h">Figma</span><span class="h">Actual</span>${e.rows.map(r=>`<b>${r[0]}</b><span class="mono">${r[1]}</span><span class="mono">${r[2]}</span>`).join('')}</div>`;
+  }
+  return `<pre>${esc(e.text)}</pre>`;
+}
+function renderDetail(){
+  const i=issues.find(x=>x.id===selected); if(!i){$('#detail').innerHTML='';return}
+  $('#detail').style.setProperty('--c',`var(--${i.sev})`);
+  $('#detail').innerHTML=`
+    <div class="dhead"><span class="mono" style="color:var(--muted)">${i.id} · from ${i.case}</span><h3>${esc(i.title)}</h3>
+      <div class="pills"><span class="pill sevp">${SEV[i.sev]}</span><span class="pill">${i.cat}</span><span class="pill">${i.surface}</span>${i.conf<75?'<span class="pill" style="color:var(--major)">Needs review</span>':''}</div></div>
+    <div class="cmp" style="grid-template-columns:auto 1fr"><b>Expected</b><span>${esc(i.expected)}</span><b>Actual</b><span>${esc(i.actual)}</span></div>
+    <div><b style="font-size:13px">Steps to reproduce</b><ol class="steps">${i.steps.map(s=>`<li>${esc(s)}</li>`).join('')}</ol></div>
+    <div style="display:grid;gap:8px"><b style="font-size:13px">Evidence</b>${evidence(i)}</div>
+    <div class="meter" style="--c:${i.conf<75?'var(--major)':'var(--accent)'}"><div class="bar"><i style="width:${i.conf}%"></i></div><span>AI confidence ${i.conf}%${i.conf<75?' · below 75%, a QA must confirm before it goes to Jira':''}</span></div>
+    <div class="dactions"><button class="btn primary" data-act="jira" id="act-jira">Push to Jira</button><button class="btn" data-act="sev" id="act-sev">Change severity</button><button class="btn" data-act="fp" id="act-fp">Mark false positive</button><span class="toast" id="toast"></span></div>`;
+}
+document.addEventListener('click',e=>{
+  const t=e.target.closest('[data-tab]');
+  if(t){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b===t));
+    document.querySelectorAll('.panel').forEach(p=>p.hidden=p.dataset.panel!==t.dataset.tab);return}
+  const c=e.target.closest('[data-f]'); if(c){filter=c.dataset.f;renderChips();renderList();return}
+  const r=e.target.closest('.irow'); if(r){selected=r.dataset.id;renderList();return}
+  const a=e.target.closest('[data-act]');
+  if(a){const msg={jira:'Created FG-312 in Jira (demo)',sev:'Severity menu would open here (demo)',fp:'Marked as false positive; rule feedback saved (demo)'}[a.dataset.act];$('#toast').textContent=msg;return}
+  if(e.target.id==='b-approve'||e.target.id==='b-rerun'||e.target.id==='b-export'){e.target.textContent=e.target.textContent.replace(/ ✓$/,'')+' ✓'}
+});
+const acc=[
+  ['Story → test cases','Useful cases a QA keeps',80,90],
+  ['API testing','With Swagger/Postman',85,95],
+  ['Figma vs web design','Using tokens + computed styles',60,80],
+  ['Web functional flows','Flows completed and judged right',60,75],
+  ['Mobile APK','Android emulators',50,65],
+  ['Severity tagging','Matches a senior QA',70,80]
+];
+$('#accrows').innerHTML=acc.map(([n,s,lo,hi])=>`<div class="arow"><div><b>${n}</b><small>${s}</small></div><div class="range" role="img" aria-label="${lo} to ${hi} percent"><i style="left:${lo}%;width:${hi-lo}%"></i></div><div class="v">${lo}–${hi}%</div></div>`).join('');
+renderKpis();renderChips();renderList();
+</script>

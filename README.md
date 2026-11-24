@@ -1,36 +1,83 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# QA Lens
 
-## Getting Started
+AI-assisted manual QA portal: **user story → AI test cases → QA approval → API / web / mobile agents → Figma compare → severity-ranked issue report → Jira**.
 
-First, run the development server:
+## Run it locally
+
+Needs Node 20+ and Docker Desktop.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run db:up        # Postgres in Docker (port 5433)
+npm run db:migrate   # create tables
+npm run db:seed      # optional: FoodGo demo project with a buggy demo API
+npm run dev          # web app on http://localhost:3000 + background worker
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The first time you open http://localhost:3000 it asks you to create the admin account. Admins add the team
+under **Users** with one of three roles: **Admin** (everything + users), **QA** (edit inputs, run agents, review
+issues, send to Jira) or **Viewer** (read-only, CSV export).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Open **FoodGo (demo)** → **Checkout & Payment**, then:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. **Test cases** → Generate test cases → Approve all
+2. **Run** → Run API agent
+3. **Issues report** → two planted bugs show up (a 500 Blocker and a missing phone validation)
 
-## Learn More
+Web agent demo: **FoodGo (demo)** → **Web: login & pages** → **Run** → Run web agent. The demo site
+(`/api/demo/web`) has planted bugs: an empty login form sent with no message, a broken link and image, a page
+that breaks on phones, and a dashboard whose orders API returns 500. The agent logs in with the demo account
+from Test data and crawls the pages behind the login too. Needs `npx playwright install chromium` once.
 
-To learn more about Next.js, take a look at the following resources:
+iOS agent demo: `./demo/ios/build.sh` builds a small SwiftUI app for the simulator
+(`storage/demo/FoodGoDemo-simulator.zip`). Upload it in **FoodGo (demo) → iOS app → Inputs → Mobile build (iOS
+simulator)**, then **Run iOS agent**. It has two planted bugs: an empty login shows no message, and "Today's offers"
+crashes. Needs Xcode; the first run builds WebDriverAgent (a few minutes). Your own app: build it for an iOS Simulator
+destination and zip the `.app` from `Products/Debug-iphonesimulator` (an `.ipa` for real iPhones cannot run on the
+simulator).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Deep screens (product page, cart, profile…)
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+The web and mobile agents read the story and acceptance criteria: buttons and links with those words are tried first,
+and the screen that shows most of them is the module's target screen. Forms found after logging in are tested too (the
+agent logs in again before each test). For a screen the agent cannot find, add the steps under **Inputs → Advanced
+(optional)**, e.g. `login`, `tap "Profile"`, `tap "Edit address"` (`open /cart` or a deep link also works).
 
-## Deploy on Vercel
+## Jira
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Add to `.env` and restart: `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` (id.atlassian.com → Security → API
+tokens), `JIRA_PROJECT_KEY`, optionally `JIRA_ISSUE_TYPE` (default Bug) and `PORTAL_URL`. Each issue then has
+**Send to Jira**, and the report has **Send confirmed to Jira**. Screenshots go as attachments.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## AI mode
+
+Set in `.env`:
+
+| `AI_MODE` | What happens |
+|---|---|
+| `auto` (default) | Uses Claude when `ANTHROPIC_API_KEY` is set, otherwise mock mode |
+| `live` | Always Claude |
+| `mock` | Rule-based responses, no API calls, no cost. Good for demos and development |
+
+`AI_MODEL` defaults to `claude-opus-5-5`. Restart `npm run dev` after changing `.env`.
+
+## How it is built
+
+```
+src/app/                 Next.js 16 pages + server actions (UI, CRUD)
+src/app/api/demo/        Demo "FoodGo" API with two deliberate bugs
+src/lib/ai.ts            Claude calls: generate cases, plan API checks, judge results (+ mock mode)
+src/lib/openapi.ts       Reads OpenAPI/Swagger (JSON or YAML)
+src/lib/queue.ts         pg-boss job queue (stored in Postgres, no Redis)
+worker/index.ts          Background worker that runs AI jobs and API checks
+prisma/schema.prisma     Projects, modules, test cases, runs, issues
+```
+
+The web app only queues jobs. The worker does the slow work, so later agents (Playwright for web, Appium for
+mobile, Figma compare) can be added as new queues and scaled separately.
+
+## Not done yet
+
+- Web design compare is tested against a Figma-format fixture only; try it on a real desktop Figma file
+- Story-specific web/app test steps (needs Claude live mode); today the agents run generic form tests
+- iOS on real iPhones (the agent uses the simulator)

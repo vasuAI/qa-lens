@@ -1,0 +1,190 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Project {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+  modules   Module[]
+}
+
+model Module {
+  id                 String     @id @default(cuid())
+  projectId          String
+  project            Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name               String
+  storyKey           String?
+  story              String     @default("")
+  acceptanceCriteria String     @default("")
+  apiSpec            String     @default("")
+  apiBaseUrl         String     @default("")
+  apiAuthHeader      String     @default("")
+  testData           String     @default("")
+  // Mobile build (Android APK), stored under STORAGE_DIR/apks
+  apkFile            String     @default("")
+  apkName            String     @default("")
+  apkPackage         String     @default("")
+  apkActivity        String     @default("")
+  apkVersion         String     @default("")
+  apkUploadedAt      DateTime?
+  // iOS simulator build (.app zipped), stored under STORAGE_DIR/ios
+  iosName            String     @default("")
+  iosBundleId        String     @default("")
+  iosVersion         String     @default("")
+  iosUploadedAt      DateTime?
+  // Figma design: file/frame link (FIGMA_TOKEN in .env is needed to fetch it)
+  figmaUrl           String     @default("")
+  // Web app under test (web agent)
+  webUrl             String     @default("")
+  // Optional steps to reach the module's screen (see src/lib/flow.ts); empty = found from the story
+  targetPath         String     @default("")
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+  testCases          TestCase[]
+  runs               Run[]
+  issues             Issue[]
+  jobs               Job[]
+}
+
+enum CaseType {
+  POSITIVE
+  NEGATIVE
+  EDGE
+}
+
+enum CaseStatus {
+  REVIEW
+  APPROVED
+  REJECTED
+}
+
+model TestCase {
+  id        String     @id @default(cuid())
+  moduleId  String
+  module    Module     @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  code      String
+  title     String
+  type      CaseType
+  surface   String
+  covers    String     @default("")
+  steps     Json
+  expected  String
+  status    CaseStatus @default(REVIEW)
+  createdAt DateTime   @default(now())
+  issues    Issue[]
+
+  @@unique([moduleId, code])
+}
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  DONE
+  FAILED
+}
+
+model Run {
+  id         String     @id @default(cuid())
+  moduleId   String
+  module     Module     @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  agent      String
+  status     RunStatus  @default(QUEUED)
+  total      Int        @default(0)
+  completed  Int        @default(0)
+  log        String     @default("")
+  // Mobile runs: [{ n, file, action, activity }] — screenshots under STORAGE_DIR/runs/<runId>
+  steps      Json       @default("[]")
+  // Functional test results: [{ id, screen, title, status: PASS|FAIL|SKIP, expected, actual, file }]
+  results    Json       @default("[]")
+  error      String?
+  createdAt  DateTime   @default(now())
+  startedAt  DateTime?
+  finishedAt DateTime?
+  issues     Issue[]
+}
+
+enum Severity {
+  BLOCKER
+  CRITICAL
+  MAJOR
+  MINOR
+  TRIVIAL
+}
+
+enum IssueStatus {
+  OPEN
+  CONFIRMED
+  FALSE_POSITIVE
+}
+
+model Issue {
+  id         String      @id @default(cuid())
+  moduleId   String
+  module     Module      @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  runId      String?
+  run        Run?        @relation(fields: [runId], references: [id], onDelete: SetNull)
+  testCaseId String?
+  testCase   TestCase?   @relation(fields: [testCaseId], references: [id], onDelete: SetNull)
+  code       String
+  title      String
+  severity   Severity
+  category   String
+  surface    String
+  expected   String
+  actual     String
+  steps      Json
+  evidence   Json
+  confidence Int
+  reasoning  String      @default("")
+  status     IssueStatus @default(OPEN)
+  // Set once the issue is sent to Jira
+  jiraKey    String?
+  jiraUrl    String?
+  createdAt  DateTime    @default(now())
+}
+
+// Tracks AI jobs that are not runs (e.g. test case generation) so the UI can show progress.
+model Job {
+  id         String    @id @default(cuid())
+  moduleId   String
+  module     Module    @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  kind       String
+  status     RunStatus @default(QUEUED)
+  error      String?
+  createdAt  DateTime  @default(now())
+  finishedAt DateTime?
+}
+
+enum Role {
+  ADMIN
+  QA
+  VIEWER
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         Role      @default(QA)
+  createdAt    DateTime  @default(now())
+  lastLoginAt  DateTime?
+  sessions     Session[]
+}
+
+// The cookie holds a random token; only its SHA-256 is stored, so a database leak cannot be replayed.
+model Session {
+  id        String   @id // sha256(token)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}

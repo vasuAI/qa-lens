@@ -1,0 +1,259 @@
+import type { Prisma } from "@prisma/client";
+import { db } from "../src/lib/db";
+import {
+  getBoss,
+  QUEUES,
+  type GenerateCasesJob,
+  type RunApiAgentJob,
+  type RunMobileAgentJob,
+  type RunDesignCompareJob,
+  type RunWebAgentJob,
+} from "../src/lib/queue";
+import { runWebAgent } from "./web";
+import { runWebDesignCompare } from "./web-design";
+import { runDesignCompare } from "./design";
+import { runMobileAgent } from "./mobile";
+import { parseSpec } from "../src/lib/openapi";
+import {
+  aiMode,
+  generateTestCases,
+  judgeApiResults,
+  planApiChecks,
+  type ApiCheck,
+  type CheckResult,
+} from "../src/lib/ai";
+
+const REQUEST_TIMEOUT_MS = 15_000;
+
+async function nextCode(moduleId: string, prefix: "TC" | "QL", model: "testCase" | "issue") {
+  const rows =
+    model === "testCase"
+      ? await db.testCase.findMany({ where: { moduleId }, select: { code: true } })
+      : await db.issue.findMany({ where: { moduleId }, select: { code: true } });
+  const max = rows.reduce((m, r) => Math.max(m, Number(r.code.split("-")[1]) || 0), 0);
+  return (n: number) => `${prefix}-${String(max + n).padStart(prefix === "TC" ? 2 : 3, "0")}`;
+}
+
+async function handleGenerateCases({ jobId, moduleId }: GenerateCasesJob) {
+  await db.job.update({ where: { id: jobId }, data: { status: "RUNNING" } });
+  try {
+    const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
+    const endpoints = parseSpec(mod.apiSpec);
+    const cases = await generateTestCases(mod, endpoints);
+    const code = await nextCode(moduleId, "TC", "testCase");
+    await db.testCase.createMany({
+      data: cases.map((c, i) => ({
+        moduleId,
+        code: code(i + 1),
+        title: c.title,
+        type: c.type,
+        surface: c.surface,
+        covers: c.covers,
+        steps: c.steps,
+        expected: c.expected,
+      })),
+    });
+    await db.job.update({ where: { id: jobId }, data: { status: "DONE", finishedAt: new Date() } });
+    console.log(`[generate-cases] ${cases.length} cases for module ${moduleId}`);
+  } catch (err) {
+    await db.job.update({
+      where: { id: jobId },
+      data: { status: "FAILED", error: (err as Error).message, finishedAt: new Date() },
+    });
+    console.error("[generate-cases]", err);
+  }
+}
+
+async function executeCheck(baseUrl: string, authHeader: string, check: ApiCheck): Promise<CheckResult> {
+  const base = new URL(baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+  const url = new URL(check.path.replace(/^\//, ""), base);
+  if (url.origin !== base.origin) throw new Error(`Refusing to call ${url.origin}; only ${base.origin} is allowed`);
+
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (check.body) headers["content-type"] = "application/json";
+  if (authHeader.includes(":")) {
+    const [name, ...rest] = authHeader.split(":");
+    headers[name.trim()] = rest.join(":").trim();
+  }
+  const started = Date.now();
+  try {
+    const res = await fetch(url, {
+      method: check.method,
+      headers,
+      body: check.body || undefined,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const text = await res.text();
+    return { ...check, status: res.status, durationMs: Date.now() - started, responseBody: text };
+  } catch (err) {
+    return {
+      ...check,
+      status: null,
+      durationMs: Date.now() - started,
+      responseBody: "",
+      networkError: (err as Error).message,
+    };
+  }
+}
+
+async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
+  const log: string[] = [];
+  const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
+    log.push(`${new Date().toISOString().slice(11, 19)}  ${line}`);
+    await db.run.update({ where: { id: runId }, data: { ...data, log: log.join("\n") } });
+  };
+  try {
+    await note(`Started (AI mode: ${aiMode()})`, { status: "RUNNING", startedAt: new Date() });
+    const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
+    if (!mod.apiBaseUrl) throw new Error("Add the API base URL in Inputs before running the API agent.");
+    const endpoints = parseSpec(mod.apiSpec);
+    if (!endpoints.length) throw new Error("Upload an OpenAPI/Swagger spec in Inputs before running the API agent.");
+
+    const approved = await db.testCase.findMany({
+      where: { moduleId, status: "APPROVED", surface: { contains: "API", mode: "insensitive" } },
+      orderBy: { code: "asc" },
+    });
+    if (!approved.length) throw new Error("No approved API test cases. Approve some cases first.");
+    await note(`${approved.length} approved API cases, ${endpoints.length} endpoints`);
+
+    const checks = await planApiChecks(
+      mod,
+      approved.map((c) => ({ code: c.code, title: c.title, steps: c.steps as string[], expected: c.expected })),
+      endpoints,
+    );
+    await note(`Planned ${checks.length} requests`, { total: checks.length });
+
+    const results: CheckResult[] = [];
+    for (const check of checks) {
+      const r = await executeCheck(mod.apiBaseUrl, mod.apiAuthHeader, check);
+      results.push(r);
+      await note(`${check.caseCode}  ${check.method} ${check.path} → ${r.status ?? r.networkError} (${r.durationMs}ms)`, {
+        completed: results.length,
+      });
+    }
+
+    await note("Reviewing results");
+    const findings = (await judgeApiResults(results)).filter((f) => f.isIssue);
+    const code = await nextCode(moduleId, "QL", "issue");
+    let n = 0;
+    for (const f of findings) {
+      const result = results.find((r) => r.caseCode === f.caseCode);
+      const tc = approved.find((c) => c.code === f.caseCode);
+      n += 1;
+      await db.issue.create({
+        data: {
+          moduleId,
+          runId,
+          testCaseId: tc?.id,
+          code: code(n),
+          title: f.title,
+          severity: f.severity,
+          category: f.category,
+          surface: "API",
+          expected: f.expected,
+          actual: f.actual,
+          steps: tc ? (tc.steps as string[]) : [],
+          evidence: result
+            ? {
+                type: "api",
+                request: `${result.method} ${result.path}\n${prettyJson(result.body)}`,
+                response: `HTTP ${result.status ?? "no response"} · ${result.durationMs}ms\n${prettyJson(result.responseBody).slice(0, 4000)}`,
+              }
+            : {},
+          confidence: Math.max(0, Math.min(100, Math.round(f.confidence))),
+          reasoning: f.reasoning,
+        },
+      });
+    }
+    await note(`Done: ${findings.length} issues found`, { status: "DONE", finishedAt: new Date() });
+  } catch (err) {
+    console.error("[run-api-agent]", err);
+    await note(`Failed: ${(err as Error).message}`, {
+      status: "FAILED",
+      error: (err as Error).message,
+      finishedAt: new Date(),
+    });
+  }
+}
+
+function prettyJson(text: string) {
+  if (!text) return "";
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+}
+
+/** The Figma compare runs right after a web or mobile run, on its screens, when the module has a Figma link. */
+async function shouldCompare(data: { runId: string; moduleId: string; compareFigma?: boolean }) {
+  if (data.compareFigma === false) return false;
+  const [run, mod] = await Promise.all([
+    db.run.findUnique({ where: { id: data.runId }, select: { status: true } }),
+    db.module.findUnique({ where: { id: data.moduleId }, select: { figmaUrl: true } }),
+  ]);
+  return run?.status === "DONE" && !!mod?.figmaUrl;
+}
+
+async function main() {
+  const boss = await getBoss();
+  await boss.work<GenerateCasesJob>(QUEUES.generateCases, async (jobs) => {
+    for (const job of jobs) await handleGenerateCases(job.data);
+  });
+  await boss.work<RunApiAgentJob>(QUEUES.runApiAgent, async (jobs) => {
+    for (const job of jobs) await handleRunApiAgent(job.data);
+  });
+  // One device, so mobile runs go one at a time.
+  await boss.work<RunMobileAgentJob>(QUEUES.runMobileAgent, { batchSize: 1 }, async (jobs) => {
+    for (const { data } of jobs) {
+      await runMobileAgent(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), {
+        useTestAccount: data.useTestAccount ?? true,
+      });
+      if (await shouldCompare(data)) {
+        const run = await db.run.create({ data: { moduleId: data.moduleId, agent: "Design" } });
+        await runDesignCompare(run.id, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), "Mobile");
+      }
+    }
+  });
+  // iOS simulator: same explorer and functional tests as Android, through WebDriverAgent.
+  await boss.work<RunMobileAgentJob>(QUEUES.runIosAgent, { batchSize: 1 }, async (jobs) => {
+    for (const { data } of jobs) {
+      await runMobileAgent(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), {
+        useTestAccount: data.useTestAccount ?? true,
+        platform: "ios",
+      });
+      if (await shouldCompare(data)) {
+        const run = await db.run.create({ data: { moduleId: data.moduleId, agent: "iOS design" } });
+        await runDesignCompare(run.id, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), "iOS");
+      }
+    }
+  });
+  await boss.work<RunDesignCompareJob>(QUEUES.runDesignCompare, { batchSize: 1 }, async (jobs) => {
+    for (const { data } of jobs) await runDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), data.source ?? "Mobile");
+  });
+  await boss.work<RunWebAgentJob>(QUEUES.runWebAgent, { batchSize: 1 }, async (jobs) => {
+    for (const { data } of jobs) {
+      await runWebAgent(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), { useTestAccount: data.useTestAccount ?? true });
+      if (await shouldCompare(data)) {
+        const run = await db.run.create({ data: { moduleId: data.moduleId, agent: "Web design" } });
+        await runWebDesignCompare(run.id, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"));
+      }
+    }
+  });
+  await boss.work<RunDesignCompareJob>(QUEUES.runWebDesign, { batchSize: 1 }, async (jobs) => {
+    for (const { data } of jobs) await runWebDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"));
+  });
+  console.log(`[worker] ready (AI mode: ${aiMode()})`);
+  const shutdown = async () => {
+    await boss.stop();
+    await db.$disconnect();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

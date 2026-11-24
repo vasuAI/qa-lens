@@ -1,0 +1,547 @@
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { Prisma, Severity } from "@prisma/client";
+import { db } from "../src/lib/db";
+import { AndroidApp, center, ensureDevice, label, sleep, type MobileDevice, type UiNode } from "../src/lib/android";
+import { ensureIosDevice, iosAppPath } from "../src/lib/ios";
+import { apkPath, runDir, runFileUrl } from "../src/lib/storage";
+import { aiMode, reviewScreen } from "../src/lib/ai";
+import { runFunctionalTests, type FormScreen } from "./functional";
+import { loginHere, runPath } from "./mobile-path";
+import { describeStep, keywordHits, parsePath, storyKeywords } from "../src/lib/flow";
+
+const MAX_STEPS = Number(process.env.MOBILE_MAX_STEPS) || 50;
+const SETTLE_MS = 2000;
+// Never tap these during exploration: they can change real data or end the session.
+// Register/sign-up/submit are skipped too: a release build may point at a live backend.
+const DANGEROUS =
+  /log ?out|sign ?out|delete|remove|deactivate|pay|purchase|buy now|place order|confirm order|unsubscribe|call|uninstall|register|sign ?up|submit/i;
+
+export type StepText = { t: string; b: [number, number, number, number]; edit?: boolean };
+export type Step = { n: number; file: string; action: string; activity: string; screen: string; texts?: StepText[]; width?: number; density?: number };
+type Found = {
+  title: string;
+  severity: Severity;
+  category: string;
+  expected: string;
+  actual: string;
+  confidence: number;
+  reasoning: string;
+  stepFile?: string;
+  log?: string;
+  path: string[];
+};
+
+export async function runMobileAgent(
+  runId: string,
+  moduleId: string,
+  nextIssueCode: () => Promise<(n: number) => string>,
+  opts: { useTestAccount: boolean; platform?: "android" | "ios" } = { useTestAccount: true },
+) {
+  const ios = opts.platform === "ios";
+  const log: string[] = [];
+  const steps: Step[] = [];
+  const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
+    log.push(`${new Date().toISOString().slice(11, 19)}  ${line}`);
+    await db.run.update({ where: { id: runId }, data: { ...data, log: log.join("\n"), steps } });
+  };
+
+  try {
+    await note(`Started (AI mode: ${aiMode()}, ${opts.useTestAccount ? "logging in with the test account" : "without logging in"})`, {
+      status: "RUNNING",
+      startedAt: new Date(),
+      total: MAX_STEPS,
+    });
+    const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
+    const dir = runDir(runId);
+    await mkdir(dir, { recursive: true });
+
+    let device: MobileDevice;
+    let pkg: string;
+    let buildName: string;
+    if (ios) {
+      const appPath = iosAppPath(moduleId);
+      if (!mod.iosBundleId || !appPath) throw new Error("Upload an iOS simulator build (.zip of the .app) in Inputs before running the iOS agent.");
+      pkg = mod.iosBundleId;
+      buildName = `${mod.iosName} · ${pkg} v${mod.iosVersion}`;
+      const executable = path.basename(appPath, ".app");
+      device = await ensureIosDevice({ bundleId: pkg, executable: await iosExecutable(appPath, executable), appPath }, (m) => note(m));
+    } else {
+      const apk = apkPath(moduleId);
+      if (!mod.apkPackage || !existsSync(apk)) throw new Error("Upload an APK in Inputs before running the mobile agent.");
+      pkg = mod.apkPackage;
+      buildName = `${mod.apkName} · ${pkg} v${mod.apkVersion}`;
+      device = new AndroidApp(await ensureDevice((m) => note(m)), { pkg, activity: mod.apkActivity, apk });
+    }
+    const deviceName = await device.describe();
+    await note(`Device: ${deviceName}`);
+
+    await note(`Installing ${buildName}`);
+    await device.prepare();
+    await device.install();
+    await device.resetApp(); // fresh state, as after a new install
+    await device.clearLogs();
+    const density = await device.density();
+
+    const found: Found[] = [];
+    const pathSoFar: string[] = ["Install the build and open the app (fresh install)"];
+
+    // ----- launch & cold start -----
+    const startMs = await device.launch();
+    await note(`App launched${startMs ? `, cold start ${startMs} ms` : ""}`);
+    await sleep(3000);
+
+    // ----- where this module's screen is: story keywords, and QA's optional path -----
+    const keywords = storyKeywords(mod.story, mod.acceptanceCriteria);
+    if (keywords.length) await note(`Story keywords (tapped first): ${keywords.join(", ")}`);
+    const { steps: pathSteps, errors: pathErrors } = parsePath(mod.targetPath);
+    for (const e of pathErrors) await note(`Path: ${e}`);
+    const pctx = { device, pkg, testData: opts.useTestAccount ? mod.testData : "" };
+    let baseRoute: string[] = []; // replayed after every fresh start
+    let target: { title: string; from: string; hits: number } | null = null;
+    let reachedByPath = false;
+    const followPath = async () => {
+      if (!pathSteps.length) return false;
+      const r = await runPath(pctx, pathSteps);
+      if (!r.ok) {
+        await note(`Path step ${r.step} (${describeStep(pathSteps[r.step - 1])}) failed: ${r.why}. Exploring from here instead.`);
+        return false;
+      }
+      return true;
+    };
+    if (await followPath()) {
+      baseRoute = ["@path"];
+      reachedByPath = true;
+      pathSoFar.push(...pathSteps.map(describeStep));
+      await note(`Followed the path (${pathSteps.length} steps)`);
+    }
+
+    // ----- exploration -----
+    const screens = new Map<string, { reviewed: boolean }>();
+    let lastStepFile: string | undefined;
+    let relaunches = 0;
+    let lastAction = "Open the app";
+    let idleBacks = 0;
+    let overlays = 0;
+    const triedByTitle = new Map<string, Set<string>>();
+    // How each screen was first reached from a fresh launch (taps only), for the functional tests.
+    let route: string[] = [...baseRoute];
+    let routeTyped = false;
+    let pendingLogin = false; // the last tap submitted a login form with the test account
+    /** After a relaunch: back to the start of the explored area (the path's end, if there is one). */
+    const restartAt = async () => {
+      pathSoFar.splice(1);
+      route = [];
+      routeTyped = false;
+      pendingLogin = false;
+      if (baseRoute.length && (await followPath())) {
+        route = [...baseRoute];
+        pathSoFar.push(...pathSteps.map(describeStep));
+      }
+    };
+    const forms = new Map<string, FormScreen>();
+    // Untried elements left on each screen when it was last seen: if exploring gets stuck (e.g. after
+    // logging in there is no way back), the app is restarted fresh to try them.
+    const untried = new Map<string, number>();
+    let restarts = 0;
+    const leadsTo = new Map<string, string>(); // "title|element key" → title of the screen it opened
+    let lastPick: string | null = null;
+
+    for (let n = 1; n <= MAX_STEPS; n++) {
+      // Did the last action crash or freeze the app?
+      let crash = await device.crashLog();
+      const alive = await device.pid();
+      const fg = await device.foreground();
+      if (crash || (!alive && fg.pkg !== pkg)) {
+        // The crash report is written a moment after the app dies; wait for it so it is not
+        // attached to the next action instead.
+        for (let i = 0; i < 4 && !crash; i++) {
+          await sleep(1500);
+          crash = await device.crashLog();
+        }
+        const excerpt = crashExcerpt(crash, pkg);
+        found.push({
+          title: `App crashes after: ${lastAction}`,
+          severity: "BLOCKER",
+          category: "Crash",
+          expected: "The app keeps running",
+          actual: excerpt ? `App crashed: ${firstLine(excerpt)}` : "The app process stopped and the app closed",
+          confidence: excerpt ? 95 : 75,
+          reasoning: excerpt ? `Fatal exception recorded in the ${device.platform} crash log.` : "The app process stopped without a crash report.",
+          stepFile: lastStepFile,
+          log: excerpt,
+          path: [...pathSoFar],
+        });
+        await note(`CRASH after "${lastAction}"`);
+        await device.clearLogs();
+        if (++relaunches > 3) break;
+        await device.launch();
+        await sleep(SETTLE_MS);
+        await restartAt();
+        continue;
+      }
+      if (/not responding/i.test(fg.window) || /Application Not Responding/i.test(fg.window)) {
+        found.push({
+          title: `App freezes (ANR) after: ${lastAction}`,
+          severity: "BLOCKER",
+          category: "Performance",
+          expected: "The app responds within 5 seconds",
+          actual: "Android showed an 'App isn't responding' dialog",
+          confidence: 90,
+          reasoning: "Android raised an ANR for this app.",
+          stepFile: lastStepFile,
+          path: [...pathSoFar],
+        });
+        await device.pressEnter(); // dismiss with "Close app"/"Wait"
+      }
+      if (fg.pkg && fg.pkg !== pkg) {
+        // Left the app (system dialog, browser, launcher). Go back, or relaunch.
+        await note(`Outside the app (${fg.pkg}); going back`);
+        await device.back();
+        await sleep(1000);
+        if ((await device.foreground()).pkg !== pkg) {
+          if (++relaunches > 5) break;
+          await device.launch();
+          await sleep(SETTLE_MS);
+          await restartAt();
+        }
+        continue;
+      }
+
+      // Capture the screen
+      // Screenshot and UI tree must show the same moment: take the tree before and after the
+      // screenshot and retry until they match (e.g. the splash screen is still animating).
+      const { png, all, stable } = await captureStable(device);
+      if (!stable) await note("Screen kept changing; captured anyway");
+      const file = `step-${String(n).padStart(2, "0")}.png`;
+      await writeFile(path.join(dir, file), png);
+      lastStepFile = file;
+      const nodes = all.filter((x) => x.pkg === pkg);
+
+      // A keyboard tip, permission or system dialog covering the app: dismiss it, it is not the app's bug.
+      const cover = coverage(all, all.filter((x) => x.pkg && x.pkg !== pkg && x.pkg !== "com.android.systemui"));
+      if (cover.ratio > 0.25 && overlays < 5) {
+        overlays++;
+        await note(`Dismissed a popup from ${cover.pkg}`);
+        await device.back();
+        await sleep(1000);
+        n--;
+        continue;
+      }
+      const sig = screenSignature(nodes);
+      const isNew = !screens.has(sig);
+      if (isNew) screens.set(sig, { reviewed: false });
+      const screen = screens.get(sig)!;
+      const title = screenTitle(nodes);
+      const hasPassword = nodes.some((x) => x.editable && x.password);
+      // The test-account login went through: screens from here on are reached by "log in, then tap".
+      if (pendingLogin && !hasPassword) {
+        route = [...route.filter((r) => r.startsWith("@")), "@login"];
+        routeTyped = false;
+        await note(`Logged in with the test account; forms from here on are tested after logging in`);
+      }
+      pendingLogin = false;
+      if (reachedByPath && !target) {
+        target = { title, from: "the path", hits: Infinity };
+        await note(`Target screen: "${title}" (end of the path)`);
+      } else if (target?.from !== "the path" && keywords.length) {
+        // The screen that mentions the story most is the module's screen.
+        const hits = keywordHits(nodes.map((x) => x.text).join(" "), keywords);
+        if (hits >= Math.min(2, keywords.length) && hits > (target?.hits ?? 0)) {
+          target = { title, from: "the story", hits };
+          await note(`Target screen: "${title}" (${hits} story words on screen)`);
+        }
+      }
+      // A form reached by taps (and, at most, the test-account login) is safe to test again and again.
+      if (!routeTyped && !forms.has(title) && nodes.some((x) => x.editable)) forms.set(title, { title, route: [...route] });
+
+      // No rule-based "bugs" here: tap sizes, timings and layout guesses were mostly false positives.
+      // Visual judgement is left to the AI review below; rules only report crashes, freezes and JS errors.
+
+      // AI visual review of each new screen (Claude only)
+      if (aiMode() === "live" && !screen.reviewed) {
+        screen.reviewed = true;
+        try {
+          const findings = await reviewScreen(png, { app: mod.apkName, screen: title, story: mod.story, criteria: mod.acceptanceCriteria });
+          for (const f of findings) found.push({ ...f, stepFile: file, path: [...pathSoFar] });
+          if (findings.length) await note(`AI review of "${title}": ${findings.length} possible issue(s)`);
+        } catch (err) {
+          await note(`AI review skipped: ${(err as Error).message}`);
+        }
+      }
+
+      // Choose the next action
+      // Tried elements are shared by every state of a screen (same title), so a date strip or a
+      // selected tab does not look like a brand-new screen with everything untried.
+      const triedHere = triedByTitle.get(title) ?? triedByTitle.set(title, new Set()).get(title)!;
+      if (lastPick && lastPick !== `${title}|`) leadsTo.set(lastPick, title);
+      const gateway = (x: UiNode) => {
+        const to = leadsTo.get(`${title}|${key(x)}`);
+        return !!to && to !== title && (untried.get(to) ?? 0) > 0;
+      };
+      const pick = chooseAction(nodes, triedHere, keywords) ?? (restarts > 0 ? nodes.find((x) => x.clickable && !x.editable && gateway(x)) : undefined);
+      lastPick = pick && !pick.editable ? `${title}|${key(pick)}` : null;
+      untried.set(title, candidatesLeft(nodes, triedHere) - (pick ? 1 : 0));
+      let action: string;
+      if (pick) {
+        triedHere.add(key(pick));
+        const [x, y] = center(pick);
+        await device.tap(x, y);
+        if (pick.editable) {
+          const value = sampleValue(pick, opts.useTestAccount ? mod.testData : "");
+          routeTyped = true;
+          await device.clearField();
+          await device.type(value);
+          await device.hideKeyboard();
+          const secret = pick.password || /pass|\bpin\b|otp|verification/i.test(`${pick.text} ${pick.desc} ${pick.id}`) || /•/.test(pick.text);
+          action = `Type "${secret ? "•••••" : value}" into "${secret ? "Password field" : label(pick)}"`;
+        } else {
+          action = `Tap "${nameOf(pick, nodes)}"`;
+          if (routeTyped && opts.useTestAccount && hasPassword) pendingLogin = true;
+          // only named elements can be found again on replay; an unnamed icon could match anything
+          if (pick.text || pick.desc) route.push(pick.text || pick.desc);
+        }
+      } else {
+        await device.back();
+        action = "Press Back (nothing new to try on this screen)";
+        route.pop();
+      }
+
+      steps.push({
+        n,
+        file,
+        action,
+        activity: fg.activity,
+        screen: title,
+        // Text on screen before the action, for the Figma design compare
+        texts: nodes.filter((x) => x.text.trim()).map((x) => ({ t: x.text.trim(), b: x.bounds, ...(x.editable ? { edit: true } : {}) })),
+        width: Math.max(...all.map((x) => x.bounds[2]), 0),
+        density,
+      });
+      pathSoFar.push(action);
+      lastAction = action;
+      await note(`${String(n).padStart(2, "0")}  ${isNew ? "new screen" : "screen"} "${title}" → ${action}`, { completed: n });
+      await sleep(SETTLE_MS);
+
+      // Stop early after several Back presses in a row: every reachable screen is explored.
+      idleBacks = pick || isNew ? 0 : idleBacks + 1;
+      if (idleBacks >= 4) {
+        const left = [...untried.entries()].filter(([t, k]) => k > 0 && t !== title);
+        if (left.length && restarts < 3) {
+          restarts += 1;
+          await note(`Stuck on "${title}"; restarting the app fresh to try ${left.map(([t]) => `"${t}"`).join(", ")} again`);
+          await device.resetApp();
+          await device.launch();
+          await sleep(SETTLE_MS);
+          await restartAt();
+          idleBacks = 0;
+          continue;
+        }
+        await note("Nothing new left to explore");
+        break;
+      }
+    }
+
+    // ----- functional tests on the forms found -----
+    // The module's own screen first, so its tests run even if a later one fails.
+    const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
+    const results = await runFunctionalTests(formList, {
+      pathSteps,
+      login: () => loginHere(pctx),
+      device,
+      pkg,
+      dir,
+      testData: mod.testData,
+      useTestAccount: opts.useTestAccount,
+      dangerous: DANGEROUS,
+      screenTitle,
+      note: (l) => note(l),
+    });
+    for (const f of results.findings) found.push(f);
+    const passed = results.results.filter((r) => r.status === "PASS").length;
+    const failed = results.results.filter((r) => r.status === "FAIL").length;
+    await note(`Functional tests: ${passed} passed, ${failed} failed, ${results.results.length - passed - failed} skipped`, {
+      results: results.results,
+    });
+
+    // ----- errors written to the log while exploring -----
+    const errors = jsErrors(await device.errorLog().catch(() => ""));
+    for (const e of errors.slice(0, 5)) {
+      found.push({
+        title: `JavaScript error: ${e.slice(0, 90)}`,
+        severity: "MAJOR",
+        category: "Functional",
+        expected: "No runtime errors while using the app",
+        actual: e.slice(0, 400),
+        confidence: 60,
+        reasoning: "Logged at error level by React Native during exploration. Some are handled errors; check whether the user sees a problem.",
+        log: e,
+        path: ["Install the build and open the app (fresh install)", "Explore the screens listed in the run"],
+      });
+    }
+
+    // ----- save issues -----
+    // A new run replaces the previous runs' unreviewed issues; confirmed and false-positive ones stay.
+    const replaced = await db.issue.deleteMany({ where: { moduleId, status: "OPEN", runId: { not: runId }, run: { agent: ios ? "iOS" : "Mobile" } } });
+    if (replaced.count) await note(`Replaced ${replaced.count} unreviewed issues from earlier runs`);
+    const code = await nextIssueCode();
+    for (const [i, f] of found.entries()) {
+      await db.issue.create({
+        data: {
+          moduleId,
+          runId,
+          code: code(i + 1),
+          title: f.title,
+          severity: f.severity,
+          category: f.category,
+          surface: "App",
+          expected: f.expected,
+          actual: f.actual,
+          steps: f.path.slice(-10),
+          evidence: {
+            type: "mobile",
+            screenshot: f.stepFile ? runFileUrl(runId, f.stepFile) : null,
+            log: f.log?.slice(0, 4000) ?? null,
+            device: deviceName,
+            build: buildName,
+          },
+          confidence: Math.max(0, Math.min(100, Math.round(f.confidence))),
+          reasoning: f.reasoning,
+        },
+      });
+    }
+    await note(`Done: ${steps.length} steps, ${screens.size} screens, ${found.length} issues`, {
+      status: "DONE",
+      finishedAt: new Date(),
+      total: steps.length || MAX_STEPS,
+      completed: steps.length || MAX_STEPS,
+    });
+  } catch (err) {
+    console.error("[run-mobile-agent]", err);
+    await note(`Failed: ${(err as Error).message}`, { status: "FAILED", error: (err as Error).message, finishedAt: new Date() });
+  }
+}
+
+// ---------- helpers ----------
+
+async function captureStable(device: MobileDevice) {
+  let before = await device.nodes();
+  for (let i = 0; i < 5; i++) {
+    const png = await device.screenshot();
+    const after = await device.nodes();
+    if (textsOf(before) === textsOf(after)) return { png, all: after, stable: true };
+    before = after;
+    await sleep(1000);
+  }
+  return { png: await device.screenshot(), all: before, stable: false };
+}
+const textsOf = (nodes: UiNode[]) => nodes.map((n) => `${n.text}|${n.desc}|${n.bounds[1]}`).join("\n");
+
+/** CFBundleExecutable names the process and its crash reports; usually the .app name. */
+async function iosExecutable(appPath: string, fallback: string) {
+  const { stdout } = await promisify(execFile)("plutil", ["-extract", "CFBundleExecutable", "raw", path.join(appPath, "Info.plist")]).catch(() => ({ stdout: fallback }));
+  return stdout.trim() || fallback;
+}
+
+// Fields are keyed without their text, so a field changes identity only when it moves.
+// Fields are keyed by position (their text changes when typed into); labelled elements by label, so the
+// same button is not tapped again after a re-layout; unlabelled ones by position.
+const key = (x: UiNode) =>
+  x.editable
+    ? `edit|${x.id}|${x.bounds.join(",")}`
+    : x.text || x.desc
+      ? `${x.id}|${x.text}|${x.desc}`
+      : `${x.id}|${x.cls}|${x.bounds.join(",")}`;
+
+/** Share of the screen covered by elements from other apps, and which app. */
+function coverage(all: UiNode[], foreign: UiNode[]) {
+  if (!foreign.length) return { ratio: 0, pkg: "" };
+  const [x1, y1, x2, y2] = foreign.reduce(
+    (b, n) => [Math.min(b[0], n.bounds[0]), Math.min(b[1], n.bounds[1]), Math.max(b[2], n.bounds[2]), Math.max(b[3], n.bounds[3])],
+    [Infinity, Infinity, 0, 0],
+  );
+  const screen = Math.max(...all.map((n) => n.bounds[2])) * Math.max(...all.map((n) => n.bounds[3])) || 1;
+  return { ratio: ((x2 - x1) * (y2 - y1)) / screen, pkg: foreign[0].pkg };
+}
+const sizeOk = (x: UiNode) => x.bounds[2] > x.bounds[0] && x.bounds[3] > x.bounds[1];
+
+function screenSignature(nodes: UiNode[]) {
+  // Structure + labels, ignoring values typed into fields, so the same screen matches itself.
+  const parts = nodes.filter((x) => !x.editable).map((x) => `${x.cls.split(".").pop()}:${x.id}:${x.desc}:${x.clickable ? x.text : ""}`);
+  return createHash("sha1").update(parts.join("\n")).digest("hex").slice(0, 12);
+}
+
+export function screenTitle(nodes: UiNode[]) {
+  // Prefer plain text over buttons: a toolbar's "Back" or "Skip" is not the screen's name.
+  const texts = nodes.filter((x) => x.text && x.text.length < 40 && !x.editable).sort((a, b) => a.bounds[1] - b.bounds[1]);
+  return texts.find((x) => !x.clickable)?.text ?? texts[0]?.text ?? texts.find(Boolean)?.desc ?? "Untitled screen";
+}
+
+function chooseAction(nodes: UiNode[], tried: Set<string>, keywords: string[] = []): UiNode | undefined {
+  const candidates = nodes.filter(
+    (x) => (x.clickable || x.editable) && sizeOk(x) && !tried.has(key(x)) && !DANGEROUS.test(`${x.text} ${x.desc} ${x.id}`),
+  );
+  // Fill fields first (so forms can be submitted), then tap labelled buttons top to bottom.
+  return (
+    candidates.find((x) => x.editable && !x.text) ??
+    candidates.find((x) => x.editable) ??
+    // Buttons that mention the story come first (e.g. "Wishlist" for a wishlist story), then named ones top to bottom.
+    candidates
+      .filter((x) => !x.editable)
+      .sort(
+        (a, b) =>
+          keywordHits(`${b.text} ${b.desc}`, keywords) - keywordHits(`${a.text} ${a.desc}`, keywords) ||
+          Number(!(b.text || b.desc)) - Number(!(a.text || a.desc)) ||
+          a.bounds[1] - b.bounds[1],
+      )[0]
+  );
+}
+
+function candidatesLeft(nodes: UiNode[], tried: Set<string>) {
+  return nodes.filter((x) => (x.clickable || x.editable) && sizeOk(x) && !tried.has(key(x)) && !DANGEROUS.test(`${x.text} ${x.desc} ${x.id}`)).length;
+}
+
+/** A readable name for a tapped element: its own label, else the text shown inside it (list rows, cards). */
+function nameOf(x: UiNode, nodes: UiNode[]) {
+  if (x.text || x.desc) return label(x);
+  const inside = nodes.find((n) => n !== x && n.text && n.bounds[0] >= x.bounds[0] && n.bounds[1] >= x.bounds[1] && n.bounds[2] <= x.bounds[2] && n.bounds[3] <= x.bounds[3]);
+  return inside ? inside.text.slice(0, 60) : label(x).replace(/^XCUIElementType/, "");
+}
+
+function sampleValue(field: UiNode, testData: string) {
+  const hint = `${field.text} ${field.desc} ${field.id}`.toLowerCase();
+  const fromData = (re: RegExp) => testData.match(re)?.[1];
+  if (/mail/.test(hint)) return fromData(/([\w.+-]+@[\w-]+\.[\w.]+)/) ?? "qa.test@example.com";
+  if (/phone|mobile|number|contact/.test(hint)) return fromData(/\b(\d{10})\b/) ?? "9876543210";
+  if (/pin ?code|postal|zip/.test(hint)) return "110001";
+  if (/otp|code|\bpin\b/.test(hint)) return fromData(/otp\s*[:=]\s*(\d+)/i) ?? "123456";
+  if (/pass/.test(hint)) return fromData(/password\s*[:=]\s*(\S+)/i) ?? "WrongPass9x";
+  if (/name/.test(hint)) return "QA Tester";
+  if (/search/.test(hint)) return "test";
+  return "QA test";
+}
+
+function crashExcerpt(log: string, pkg: string) {
+  if (!log) return "";
+  const lines = log.split("\n");
+  const start = lines.findIndex((l) => /FATAL EXCEPTION|AndroidRuntime/.test(l));
+  const slice = lines.slice(Math.max(0, start), Math.max(0, start) + 25).join("\n");
+  return slice.includes(pkg) || slice ? slice : "";
+}
+
+const firstLine = (s: string) =>
+  (s.split("\n").find((l) => /Exception|Error:/.test(l)) ?? s.split("\n")[0]).replace(/^[EWID]\/\S+\s*\(\s*\d+\):\s*/, "").slice(0, 160);
+
+function jsErrors(log: string) {
+  const seen = new Set<string>();
+  for (const l of log.split("\n")) {
+    // Android logcat: "E/ReactNativeJS( 123): msg"; iOS unified log: "… [com.facebook.react.log:javascript] msg"
+    const m = l.match(/^E\/ReactNativeJS\(\s*\d+\):\s*(.+)$/) ?? l.match(/(?:react\.log:javascript\]|\[javascript\])\s*(.+)$/);
+    if (m && m[1].trim()) seen.add(m[1].trim());
+  }
+  return [...seen];
+}
