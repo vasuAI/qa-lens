@@ -426,12 +426,14 @@ export async function runWebAgent(
             await page.goto(new URL(s.target, start).href, { waitUntil: "load", timeout: 30_000 });
           } else if (s.kind === "tap") {
             const name = new RegExp(s.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-            await page
+            const target = page
               .getByRole("link", { name })
               .or(page.getByRole("button", { name }))
               .or(page.getByText(s.text, { exact: true }))
-              .first()
-              .click({ timeout: 8000 });
+              .first();
+            // An optional step is skipped when the page does not show it.
+            if (s.optional && !(await target.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false))) continue;
+            await target.click({ timeout: 8000 });
           } else if (s.kind === "type") {
             await page.getByLabel(s.field).or(page.getByPlaceholder(s.field)).first().fill(s.value, { timeout: 8000 });
           } else if (s.kind === "back") {

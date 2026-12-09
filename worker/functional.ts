@@ -10,7 +10,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Severity } from "@prisma/client";
 import { center, label, sleep, type MobileDevice, type UiNode } from "../src/lib/android";
-import { describeStep, type PathStep } from "../src/lib/flow";
+import { describeStep, EMAIL_HINT, PASSWORD_HINT, type PathStep } from "../src/lib/flow";
 import { runPath } from "./mobile-path";
 
 export type FormScreen = { title: string; route: string[] };
@@ -153,16 +153,20 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
       nodes
         .filter((o) => !o.editable && o.text && o.bounds[3] <= n.bounds[1] + 4 && n.bounds[1] - o.bounds[3] < 120)
         .sort((a, b) => b.bounds[3] - a.bounds[3])[0]?.text.toLowerCase() ?? "";
-    const email = edits.find((n) => !n.password && (/mail/.test(hint(n)) || /mail/.test(labelAbove(n))));
+    const email = edits.find((n) => !n.password && (EMAIL_HINT.test(hint(n)) || EMAIL_HINT.test(labelAbove(n))));
     // A heading like "Reset password" above an email field does not make it a password field.
     const pwLabel = (n: UiNode) => /^(new |confirm |current )?password\b|^pin\b/.test(labelAbove(n));
-    const password = edits.find((n) => n.password || (n !== email && (/pass/.test(hint(n)) || pwLabel(n))));
+    const password = edits.find((n) => n.password || (n !== email && (PASSWORD_HINT.test(hint(n)) || pwLabel(n))));
     const lowest = Math.max(0, ...edits.map((n) => n.bounds[3]));
     // The button is below the fields and tappable; a heading with the same words is not it.
+    // Several can match ("Register" and a small "Already have an account? Login" link): the form's own button
+    // is the biggest one, even while it is disabled until the form is valid.
     const named = (n: UiNode) => !n.editable && SUBMIT.test((n.text || n.desc).trim());
+    const area = (n: UiNode) => (n.bounds[2] - n.bounds[0]) * (n.bounds[3] - n.bounds[1]);
+    const biggest = (list: UiNode[]) => list.sort((x, y) => area(y) - area(x))[0];
     const submit =
-      nodes.find((n) => named(n) && n.clickable && n.bounds[1] >= lowest) ??
-      nodes.find((n) => named(n) && n.bounds[1] >= lowest) ??
+      biggest(nodes.filter((n) => named(n) && (n.clickable || !n.enabled) && n.bounds[1] >= lowest)) ??
+      biggest(nodes.filter((n) => named(n) && n.bounds[1] >= lowest)) ??
       nodes.find((n) => named(n) && n.clickable);
     return { edits, email, password, submit };
   }

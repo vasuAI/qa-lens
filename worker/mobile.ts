@@ -12,7 +12,7 @@ import { apkPath, runDir, runFileUrl } from "../src/lib/storage";
 import { aiMode, reviewScreen } from "../src/lib/ai";
 import { runFunctionalTests, type FormScreen } from "./functional";
 import { loginHere, runPath } from "./mobile-path";
-import { describeStep, keywordHits, parsePath, storyKeywords } from "../src/lib/flow";
+import { describeStep, EMAIL_HINT, keywordHits, parsePath, PASSWORD_HINT, storyKeywords } from "../src/lib/flow";
 
 const MAX_STEPS = Number(process.env.MOBILE_MAX_STEPS) || 50;
 const SETTLE_MS = 2000;
@@ -297,7 +297,7 @@ export async function runMobileAgent(
           await device.clearField();
           await device.type(value);
           await device.hideKeyboard();
-          const secret = pick.password || /pass|\bpin\b|otp|verification/i.test(`${pick.text} ${pick.desc} ${pick.id}`) || /•/.test(pick.text);
+          const secret = pick.password || PASSWORD_HINT.test(`${pick.text} ${pick.desc} ${pick.id}`) || /\bpin\b|otp|verification/i.test(`${pick.text} ${pick.desc} ${pick.id}`) || /•/.test(pick.text);
           action = `Type "${secret ? "•••••" : value}" into "${secret ? "Password field" : label(pick)}"`;
         } else {
           action = `Tap "${nameOf(pick, nodes)}"`;
@@ -472,6 +472,8 @@ const sizeOk = (x: UiNode) => x.bounds[2] > x.bounds[0] && x.bounds[3] > x.bound
 function screenSignature(nodes: UiNode[]) {
   // Structure + labels, ignoring values typed into fields, so the same screen matches itself.
   const parts = nodes.filter((x) => !x.editable).map((x) => `${x.cls.split(".").pop()}:${x.id}:${x.desc}:${x.clickable ? x.text : ""}`);
+  // The heading too: onboarding pages and wizard steps share the same "Next" button but differ in title.
+  parts.push(`title:${screenTitle(nodes)}`);
   return createHash("sha1").update(parts.join("\n")).digest("hex").slice(0, 12);
 }
 
@@ -515,11 +517,11 @@ function nameOf(x: UiNode, nodes: UiNode[]) {
 function sampleValue(field: UiNode, testData: string) {
   const hint = `${field.text} ${field.desc} ${field.id}`.toLowerCase();
   const fromData = (re: RegExp) => testData.match(re)?.[1];
-  if (/mail/.test(hint)) return fromData(/([\w.+-]+@[\w-]+\.[\w.]+)/) ?? "qa.test@example.com";
+  if (EMAIL_HINT.test(hint)) return fromData(/([\w.+-]+@[\w-]+\.[\w.]+)/) ?? "qa.test@example.com";
   if (/phone|mobile|number|contact/.test(hint)) return fromData(/\b(\d{10})\b/) ?? "9876543210";
   if (/pin ?code|postal|zip/.test(hint)) return "110001";
   if (/otp|code|\bpin\b/.test(hint)) return fromData(/otp\s*[:=]\s*(\d+)/i) ?? "123456";
-  if (/pass/.test(hint)) return fromData(/password\s*[:=]\s*(\S+)/i) ?? "WrongPass9x";
+  if (PASSWORD_HINT.test(hint)) return fromData(/password\s*[:=]\s*(\S+)/i) ?? "WrongPass9x";
   if (/name/.test(hint)) return "QA Tester";
   if (/search/.test(hint)) return "test";
   return "QA test";

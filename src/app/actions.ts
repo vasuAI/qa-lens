@@ -7,6 +7,9 @@ import { db } from "@/lib/db";
 import { enqueue, QUEUES } from "@/lib/queue";
 import { parseSpec } from "@/lib/openapi";
 import { parsePath } from "@/lib/flow";
+import { rm } from "node:fs/promises";
+import { apkPath, runDir } from "@/lib/storage";
+import { iosAppDir } from "@/lib/ios";
 import { SEVERITIES } from "@/lib/ui";
 import { createJiraIssue, jiraConfigured } from "@/lib/jira";
 import { can, getUser, requireUser } from "@/lib/auth";
@@ -215,4 +218,32 @@ export async function setIssueSeverity(fd: FormData) {
   if (!SEVERITIES.includes(severity)) return;
   const issue = await db.issue.update({ where: { id }, data: { severity } });
   revalidatePath(`/modules/${issue.moduleId}`);
+}
+
+/** Files a module owns on disk: its builds and every run's screenshots. */
+async function removeModuleFiles(moduleIds: string[]) {
+  const runs = await db.run.findMany({ where: { moduleId: { in: moduleIds } }, select: { id: true } });
+  const paths = [...moduleIds.flatMap((id) => [apkPath(id), iosAppDir(id)]), ...runs.map((r) => runDir(r.id))];
+  await Promise.all(paths.map((p) => rm(p, { recursive: true, force: true }).catch(() => {})));
+}
+
+export async function deleteModule(fd: FormData) {
+  await requireUser("ADMIN");
+  const id = str(fd, "moduleId");
+  const mod = await db.module.findUnique({ where: { id }, select: { projectId: true } });
+  if (!mod) return;
+  await removeModuleFiles([id]);
+  await db.module.delete({ where: { id } }); // test cases, runs, issues and jobs go with it (cascade)
+  revalidatePath("/", "layout");
+  redirect(`/projects/${mod.projectId}`);
+}
+
+export async function deleteProject(fd: FormData) {
+  await requireUser("ADMIN");
+  const id = str(fd, "projectId");
+  const modules = await db.module.findMany({ where: { projectId: id }, select: { id: true } });
+  await removeModuleFiles(modules.map((m) => m.id));
+  await db.project.delete({ where: { id } });
+  revalidatePath("/", "layout");
+  redirect("/");
 }

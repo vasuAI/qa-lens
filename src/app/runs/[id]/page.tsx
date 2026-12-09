@@ -159,6 +159,7 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
             small={`in ${steps.length} steps`}
             pct={run.total ? (run.completed / run.total) * 100 : 100}
             color={crashes ? "var(--blocker)" : running ? "var(--accent)" : "var(--ok)"}
+            live={running}
             foot={target ? `Target: "${target}"` : "No target screen found"}
             time={steps.length ? dur(stepTime.get(steps.at(-1)!.n) ?? 0) : ""}
           />
@@ -353,7 +354,7 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
             <section className="card overflow-hidden">
               <div className="flex items-center justify-between border-b border-line px-4 py-3">
                 <h2 className="text-sm font-semibold">Figma compare</h2>
-                <Link href={`/runs/${compare!.id}`} className="text-xs text-muted hover:text-ink">
+                <Link href={`/runs/${compare!.id}?m=${mod.id}`} className="text-xs text-muted hover:text-ink">
                   match · differences ›
                 </Link>
               </div>
@@ -398,7 +399,7 @@ async function latestCompare(moduleId: string, agent: string, compareAgent: stri
   });
 }
 
-function Phase(p: { title: string; badge: [string, string]; big: string; small: string; pct: number; color: string; foot: string; time: string }) {
+function Phase(p: { title: string; badge: [string, string]; big: string; small: string; pct: number; color: string; foot: string; time: string; live?: boolean }) {
   return (
     <div className="card grid content-start gap-2.5 p-4">
       <div className="flex items-center justify-between">
@@ -409,7 +410,7 @@ function Phase(p: { title: string; badge: [string, string]; big: string; small: 
         {p.big}
         <span className="ml-1.5 text-[13px] font-normal text-muted">{p.small}</span>
       </div>
-      <div className="prog">
+      <div className={`prog ${p.live ? "live" : ""}`}>
         <i style={{ width: `${Math.round(p.pct)}%`, background: p.color }} />
       </div>
       <div className="flex justify-between gap-2 text-xs text-muted">

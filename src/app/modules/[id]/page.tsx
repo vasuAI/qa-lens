@@ -18,10 +18,12 @@ import {
   startWebDesignCompare,
   startWebRun,
   startIosRun,
+  deleteModule,
 } from "@/app/actions";
+import { DeleteButton } from "@/app/delete-button";
 import { jiraConfigured } from "@/lib/jira";
 import { can, requireUser } from "@/lib/auth";
-import { AutoRefresh, BuildUpload, InputsForm, JiraButton } from "./client";
+import { AutoRefresh, InputsForm, JiraButton } from "./client";
 
 type Tab = "inputs" | "cases" | "run" | "issues";
 const TABS: { key: Tab; label: string }[] = [
@@ -78,13 +80,16 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
           <h1 className="mt-1 text-[22px] font-semibold">{mod.name}</h1>
           {mod.story && <p className="mt-0.5 max-w-3xl text-[13.5px] text-muted">{mod.story}</p>}
         </div>
-        <span
-          className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-xs text-muted"
-          title="Set ANTHROPIC_API_KEY in .env to use Claude; otherwise rule-based mock responses are used."
-        >
-          {busy && <span className="dot-live" />}
-          AI: {aiMode() === "live" ? "Claude" : "mock mode"}
-        </span>
+        <div className="flex items-center gap-2">
+          <span
+            className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-xs text-muted"
+            title="Set ANTHROPIC_API_KEY in .env to use Claude; otherwise rule-based mock responses are used."
+          >
+            {busy && <span className="dot-live" />}
+            AI: {aiMode() === "live" ? "Claude" : "mock mode"}
+          </span>
+          {me.role === "ADMIN" && <DeleteButton action={deleteModule} field="moduleId" id={mod.id} name={mod.name} what="module" />}
+        </div>
       </header>
 
       <nav className="tabbar" aria-label="Module sections">
@@ -114,9 +119,14 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
               Add a user story or acceptance criteria before generating test cases.
             </p>
           )}
-          <BuildUpload moduleId={mod.id} platform="android" build={{ name: mod.apkName, id: mod.apkPackage, version: mod.apkVersion, uploadedAt: mod.apkUploadedAt }} />
-          <BuildUpload moduleId={mod.id} platform="ios" build={{ name: mod.iosName, id: mod.iosBundleId, version: mod.iosVersion, uploadedAt: mod.iosUploadedAt }} />
-          <InputsForm mod={mod} />
+          <InputsForm
+            mod={mod}
+            initial={one(sp.error) === "story" ? "story" : one(sp.in)}
+            builds={{
+              android: { name: mod.apkName, id: mod.apkPackage, version: mod.apkVersion, uploadedAt: mod.apkUploadedAt },
+              ios: { name: mod.iosName, id: mod.iosBundleId, version: mod.iosVersion, uploadedAt: mod.iosUploadedAt },
+            }}
+          />
         </>
       )}
       {tab === "cases" && <CasesPanel moduleId={mod.id} cases={mod.testCases} job={job} />}
@@ -287,7 +297,10 @@ function RunPanel({
   hasIosRun: boolean;
 }) {
   const apiApproved = cases.filter((c) => c.status === "APPROVED" && /api/i.test(c.surface)).length;
-  const running = runs.some((r) => r.status === "QUEUED" || r.status === "RUNNING");
+  // Each agent has its own queue and device, so they run side by side; only a second run of the same
+  // agent (and its Figma compare) has to wait.
+  const busy = (...agents: string[]) => runs.some((r) => agents.includes(r.agent) && (r.status === "QUEUED" || r.status === "RUNNING"));
+  const BUSY: Record<string, string[]> = { "Web design": ["Web", "Web design"], Mobile: ["Mobile", "Design"], iOS: ["iOS", "iOS design"] };
   const inputs = (
     <Link href={`/modules/${moduleId}?tab=inputs`} className="text-accent underline">
       Inputs
@@ -300,12 +313,12 @@ function RunPanel({
     </label>
   );
   const figmaCheck = (what: string) => check("compareFigma", `Compare ${what} with Figma`, !!figma, !figma, figma ? "" : "Add the Figma link in Inputs to turn this on");
-  const again = (action: (fd: FormData) => Promise<void>, show: boolean, source?: string) =>
+  const again = (action: (fd: FormData) => Promise<void>, show: boolean, agent: string, source?: string) =>
     figma && show ? (
       <form action={action}>
         <input type="hidden" name="moduleId" value={moduleId} />
         {source && <input type="hidden" name="source" value={source} />}
-        <button className="text-xs text-muted underline hover:text-ink disabled:opacity-50" disabled={running}>
+        <button className="text-xs text-muted underline hover:text-ink disabled:opacity-50" disabled={busy(...BUSY[agent])}>
           Figma changed? Compare the last run again
         </button>
       </form>
@@ -325,8 +338,8 @@ function RunPanel({
               {!hasSpec ? <>Add an API spec in {inputs} first.</> : apiApproved === 0 ? "Approve at least one API test case first." : `${apiApproved} approved API cases become requests and are checked.`}
             </p>
           </div>
-          <button className="btn" disabled={!hasSpec || apiApproved === 0 || running}>
-            {running ? "Busy…" : "Run API agent"}
+          <button className="btn" disabled={!hasSpec || apiApproved === 0 || busy("API")}>
+            {busy("API") ? "Running…" : "Run API agent"}
           </button>
         </form>
 
@@ -341,8 +354,8 @@ function RunPanel({
           </div>
           {check("useTestAccount", "Log in with the test account", true)}
           {figmaCheck("pages")}
-          <button className="btn" disabled={!webUrl || running}>
-            {running ? "Busy…" : "Run web agent"}
+          <button className="btn" disabled={!webUrl || busy(...BUSY["Web design"])}>
+            {busy(...BUSY["Web design"]) ? "Running…" : "Run web agent"}
           </button>
         </form>
 
@@ -355,8 +368,8 @@ function RunPanel({
           </div>
           {check("useTestAccount", "Log in with the test account", true)}
           {figmaCheck("screens")}
-          <button className="btn" disabled={!apk || running}>
-            {running ? "Busy…" : "Run Android agent"}
+          <button className="btn" disabled={!apk || busy(...BUSY.Mobile)}>
+            {busy(...BUSY.Mobile) ? "Running…" : "Run Android agent"}
           </button>
         </form>
 
@@ -365,19 +378,19 @@ function RunPanel({
           <span className={icon}>iOS</span>
           <div>
             <h2 className="text-[14.5px] font-semibold">iOS agent</h2>
-            <p className="mt-0.5 text-[12.5px] text-muted">{ios || <>Upload a simulator build in {inputs} first.</>}</p>
+            <p className="mt-0.5 text-[12.5px] text-muted">{ios || <>Upload the .ipa or a simulator build in {inputs} first.</>}</p>
           </div>
           {check("useTestAccount", "Log in with the test account", true)}
           {figmaCheck("screens")}
-          <button className="btn" disabled={!ios || running}>
-            {running ? "Busy…" : "Run iOS agent"}
+          <button className="btn" disabled={!ios || busy(...BUSY.iOS)}>
+            {busy(...BUSY.iOS) ? "Running…" : "Run iOS agent"}
           </button>
         </form>
       </div>
       <div className="flex flex-wrap justify-end gap-4">
-        {again(startWebDesignCompare, hasWebRun)}
-        {again(startDesignCompare, hasMobileRun, "Mobile")}
-        {again(startDesignCompare, hasIosRun, "iOS")}
+        {again(startWebDesignCompare, hasWebRun, "Web design")}
+        {again(startDesignCompare, hasMobileRun, "Mobile", "Mobile")}
+        {again(startDesignCompare, hasIosRun, "iOS", "iOS")}
       </div>
 
       <div className="card overflow-hidden">
@@ -394,7 +407,7 @@ function RunPanel({
           return (
             <Link
               key={r.id}
-              href={`/runs/${r.id}`}
+              href={`/runs/${r.id}?m=${moduleId}`}
               className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4 border-b border-line px-4 py-3 last:border-b-0 hover:bg-hover sm:grid-cols-[auto_minmax(0,1fr)_160px_auto]"
             >
               <span className={`badge ${tone}`}>{r.status === "DONE" ? "Done" : r.status === "FAILED" ? "Failed" : r.status === "QUEUED" ? "Queued" : "Running"}</span>
@@ -404,7 +417,7 @@ function RunPanel({
                 </span>
                 <span className="block truncate text-xs text-muted">{last}</span>
               </span>
-              <span className="prog hidden sm:block">
+              <span className={`prog hidden sm:block ${r.status === "RUNNING" || r.status === "QUEUED" ? "live" : ""}`}>
                 <i style={{ width: `${pct}%`, background: r.status === "FAILED" ? "var(--blocker)" : r.status === "DONE" ? "var(--ok)" : "var(--accent)" }} />
               </span>
               <span className="flex items-center gap-3 text-xs text-muted">

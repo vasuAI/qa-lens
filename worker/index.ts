@@ -197,6 +197,17 @@ async function shouldCompare(data: { runId: string; moduleId: string; compareFig
 
 async function main() {
   const boss = await getBoss();
+  // Only one worker runs, so a run still marked RUNNING now was cut off when the worker stopped
+  // (restart, crash, Ctrl-C). Close it so it stops showing as live and does not block its agent.
+  const stamp = new Date().toTimeString().slice(0, 8);
+  const orphans = await db.run.findMany({ where: { status: "RUNNING" }, select: { id: true, log: true } });
+  for (const r of orphans) {
+    await db.run.update({
+      where: { id: r.id },
+      data: { status: "FAILED", log: `${r.log.trimEnd()}\n${stamp}  Stopped: the worker restarted while this run was in progress. Start it again.\n` },
+    });
+  }
+  if (orphans.length) console.log(`[worker] closed ${orphans.length} run(s) cut off by the last restart`);
   await boss.work<GenerateCasesJob>(QUEUES.generateCases, async (jobs) => {
     for (const job of jobs) await handleGenerateCases(job.data);
   });

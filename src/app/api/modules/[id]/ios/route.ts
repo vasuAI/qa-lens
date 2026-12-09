@@ -11,7 +11,7 @@ import { apiUser } from "@/lib/auth";
 
 const MAX_BYTES = 1024 * 1024 * 1024;
 
-/** Upload an iOS simulator build: a .zip of the .app (raw request body, streamed to disk). */
+/** Upload an iOS build: an .ipa (converted for the simulator) or a .zip of a simulator .app (raw request body, streamed to disk). */
 export async function PUT(req: Request, ctx: RouteContext<"/api/modules/[id]/ios">) {
   const user = await apiUser("QA");
   if (user instanceof Response) return user;
@@ -38,7 +38,7 @@ export async function PUT(req: Request, ctx: RouteContext<"/api/modules/[id]/ios
       data: { iosName: name, iosBundleId: info.bundleId, iosVersion: info.version, iosUploadedAt: new Date() },
     });
     revalidatePath(`/modules/${id}`);
-    return Response.json({ ok: true, label: info.label, package: info.bundleId, version: info.version });
+    return Response.json({ ok: true, label: info.label, package: info.bundleId, version: info.version, converted: !!info.converted });
   } catch (err) {
     return Response.json({ error: (err as Error).message }, { status: 400 });
   } finally {

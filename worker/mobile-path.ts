@@ -1,6 +1,6 @@
 /** Runs path steps and test-account logins on a phone (Android or iOS). */
 import { center, sleep, type MobileDevice, type UiNode } from "../src/lib/android";
-import type { PathStep } from "../src/lib/flow";
+import { PASSWORD_HINT, type PathStep } from "../src/lib/flow";
 
 const LOGIN_BUTTON = /^(log ?in|sign ?in|continue|submit|next|verify|proceed)$/i;
 
@@ -30,13 +30,16 @@ async function typeInto(c: PathCtx, n: UiNode, value: string) {
   await sleep(500);
 }
 
-/** The element a step names: exact text first, then contains, for buttons, links, tabs and list rows. */
-function findByText(nodes: UiNode[], text: string) {
+/**
+ * The element a step names: exact text first, then contains, for buttons, links, tabs and list rows.
+ * exactOnly for optional steps, so a word inside a sentence ("…continue or switch…") is never tapped.
+ */
+function findByText(nodes: UiNode[], text: string, exactOnly = false) {
   const want = norm(text);
   const named = (n: UiNode) => [n.text, n.desc, n.id.split("/").pop() ?? ""].map(norm);
   return (
     nodes.find((n) => named(n).includes(want) && (n.clickable || !n.editable)) ??
-    nodes.find((n) => named(n).some((v) => v && v.includes(want)) && !n.editable)
+    (exactOnly ? undefined : nodes.find((n) => named(n).some((v) => v && v.includes(want)) && !n.editable))
   );
 }
 
@@ -59,7 +62,7 @@ export async function loginHere(c: PathCtx): Promise<{ ok: boolean; why?: string
   const acc = testAccount(c.testData);
   if (!acc.email || !acc.password) return { ok: false, why: "Test data has no email: / password: lines" };
   let nodes = await stable(c);
-  const pw = nodes.find((n) => n.editable && n.password) ?? nodes.find((n) => n.editable && /pass/i.test(`${n.text} ${n.desc} ${n.id} ${labelAbove(nodes, n)}`));
+  const pw = nodes.find((n) => n.editable && n.password) ?? nodes.find((n) => n.editable && PASSWORD_HINT.test(`${n.text} ${n.desc} ${n.id} ${labelAbove(nodes, n)}`));
   if (!pw) return { ok: false, why: "No password field on this screen" };
   const user = nodes.filter((n) => n.editable && n !== pw && n.bounds[1] < pw.bounds[1]).sort((a, b) => b.bounds[1] - a.bounds[1])[0];
   if (!user) return { ok: false, why: "No email field above the password field" };
@@ -102,10 +105,12 @@ export async function runPath(c: PathCtx, steps: PathStep[]): Promise<{ ok: true
       await sleep(2500);
     } else if (s.kind === "tap") {
       let target: UiNode | undefined;
-      for (let k = 0; k < 4 && !target; k++) {
-        target = findByText(await stable(c), s.text);
+      // An optional step waits less: on builds without that screen it is simply skipped.
+      for (let k = 0; k < (s.optional ? 2 : 4) && !target; k++) {
+        target = findByText(await stable(c), s.text, s.optional);
         if (!target) await sleep(1000);
       }
+      if (!target && s.optional) continue;
       if (!target) return fail(`"${s.text}" is not on the screen`);
       await c.device.tap(...center(target));
       await sleep(2000);

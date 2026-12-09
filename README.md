@@ -32,9 +32,11 @@ from Test data and crawls the pages behind the login too. Needs `npx playwright 
 iOS agent demo: `./demo/ios/build.sh` builds a small SwiftUI app for the simulator
 (`storage/demo/FoodGoDemo-simulator.zip`). Upload it in **FoodGo (demo) → iOS app → Inputs → Mobile build (iOS
 simulator)**, then **Run iOS agent**. It has two planted bugs: an empty login shows no message, and "Today's offers"
-crashes. Needs Xcode; the first run builds WebDriverAgent (a few minutes). Your own app: build it for an iOS Simulator
-destination and zip the `.app` from `Products/Debug-iphonesimulator` (an `.ipa` for real iPhones cannot run on the
-simulator).
+crashes. Needs Xcode; the first run builds WebDriverAgent (a few minutes). Your own app: upload its `.ipa` (TestFlight, ad-hoc
+or development build). On an Apple Silicon Mac the portal converts it to run on the simulator: it retags each binary
+for the iOS Simulator and re-signs it ad hoc. App Store downloads are encrypted and cannot be converted, and device-only
+features (push, camera) don't work in the simulator. A simulator build also works: zip the `.app` from
+`Products/Debug-iphonesimulator`.
 
 ## Deep screens (product page, cart, profile…)
 

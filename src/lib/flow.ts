@@ -8,6 +8,8 @@
  *      login                         log in with the test account from Test data
  *      open /cart                    web: URL or path; mobile: deep link (myapp://cart)
  *      tap "Shop"                    or: click "Shop"
+ *      tap? "English"                optional: tapped when it is on screen, skipped when not (one path for
+ *                                    builds that differ, e.g. a language or onboarding screen only on iOS)
  *      type "shirt" into "Search"
  *      back
  *      wait 2
@@ -17,7 +19,7 @@
 export type PathStep =
   | { kind: "login" }
   | { kind: "open"; target: string }
-  | { kind: "tap"; text: string }
+  | { kind: "tap"; text: string; optional?: boolean }
   | { kind: "type"; value: string; field: string }
   | { kind: "back" }
   | { kind: "wait"; seconds: number };
@@ -36,10 +38,11 @@ export function parsePath(text: string): { steps: PathStep[]; errors: string[] }
     if (/^(log ?in|sign ?in)$/i.test(line)) steps.push({ kind: "login" });
     else if ((m = line.match(/^(?:open|go to|goto|visit)\s+(.+)$/i))) steps.push({ kind: "open", target: unquote(m[1]) });
     else if ((m = line.match(/^type\s+(.+?)\s+(?:into|in)\s+(.+)$/i))) steps.push({ kind: "type", value: unquote(m[1]), field: unquote(m[2]) });
-    else if ((m = line.match(/^(?:tap|click|press|select|choose)\s+(?:on\s+)?(.+)$/i))) steps.push({ kind: "tap", text: unquote(m[1]) });
+    else if ((m = line.match(/^(?:tap|click|press|select|choose)(\?)?\s+(?:on\s+)?(.+?)(\s+if (?:shown|there|present|visible))?$/i)))
+      steps.push({ kind: "tap", text: unquote(m[2]), ...(m[1] || m[3] ? { optional: true } : {}) });
     else if (/^(back|go back)$/i.test(line)) steps.push({ kind: "back" });
     else if ((m = line.match(/^wait\s+(\d+(?:\.\d+)?)\s*s?/i))) steps.push({ kind: "wait", seconds: Math.min(30, Number(m[1])) });
-    else errors.push(`Could not read: "${line}". Use login, open …, tap "…", type "…" into "…", back or wait N.`);
+    else errors.push(`Could not read: "${line}". Use login, open …, tap "…", tap? "…", type "…" into "…", back or wait N.`);
   }
   return { steps, errors };
 }
@@ -50,7 +53,7 @@ export const describeStep = (s: PathStep) =>
     : s.kind === "open"
       ? `Open ${s.target}`
       : s.kind === "tap"
-        ? `Tap "${s.text}"`
+        ? `Tap "${s.text}"${s.optional ? " if shown" : ""}`
         : s.kind === "type"
           ? `Type "${/pass|pin|otp/i.test(s.field) ? "•••••" : s.value}" into "${s.field}"`
           : s.kind === "back"
@@ -89,3 +92,7 @@ export function keywordHits(text: string, keywords: string[]) {
     return base && new RegExp(`\\b${base.replace(/ /g, "\\s+")}(s|es)?\\b`).test(t);
   }).length;
 }
+
+/** Field hints in common app languages (English, Spanish, French, Portuguese, German). Case-insensitive. */
+export const EMAIL_HINT = /e-?mail|correo|courriel|endere[cç]o de e-?mail/i;
+export const PASSWORD_HINT = /pass|contrase[nñ]a|clave|mot de passe|senha|kennwort/i;

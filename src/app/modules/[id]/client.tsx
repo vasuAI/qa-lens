@@ -29,139 +29,199 @@ type Inputs = {
   targetPath: string;
 };
 
-export function InputsForm({ mod }: { mod: Inputs }) {
+const SUBTABS = [
+  { key: "app", label: "App & design" },
+  { key: "story", label: "Story & test data" },
+  { key: "api", label: "API" },
+  { key: "path", label: "Screen path" },
+] as const;
+type SubTab = (typeof SUBTABS)[number]["key"];
+
+/**
+ * All module inputs in one form, split into sub-tabs. Every panel stays mounted (only hidden), so one
+ * Save keeps what was typed on the other tabs. The open tab is kept in ?in= so a link or reload returns to it.
+ */
+export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { android: Build; ios: Build }; initial?: string }) {
   const [state, action, pending] = useActionState<SaveState, FormData>(saveInputs, null);
+  const [tab, setTab] = useState<SubTab>(SUBTABS.some((t) => t.key === initial) ? (initial as SubTab) : "app");
+  const pick = (t: SubTab) => {
+    setTab(t);
+    const url = new URL(window.location.href);
+    url.searchParams.set("in", t);
+    window.history.replaceState(null, "", url);
+  };
+  const appSet = [builds.android.id, builds.ios.id, mod.webUrl, mod.figmaUrl].filter(Boolean).length;
+  const status: Record<SubTab, string> = {
+    app: `${appSet}/4`,
+    story: mod.story || mod.acceptanceCriteria ? "✓" : "",
+    api: mod.apiSpec ? "✓" : "",
+    path: mod.targetPath ? "✓" : "",
+  };
+  const panel = (t: SubTab) => ({ hidden: tab !== t, role: "tabpanel" as const, id: `inputs-${t}`, className: "grid gap-4" });
+
   return (
-    <form action={action} className="grid gap-5">
+    <form action={action} className="grid gap-4">
       <input type="hidden" name="moduleId" value={mod.id} />
-      <fieldset className="grid gap-3 card p-4">
-        <legend className="label px-1">User story</legend>
-        <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)]">
-          <label className="grid gap-1 text-sm">
-            Story key
-            <input id="storyKey" name="storyKey" defaultValue={mod.storyKey ?? ""} className="field" placeholder="FG-231" />
-          </label>
-          <label className="grid gap-1 text-sm">
-            Story
-            <input
-              id="story"
-              name="story"
-              defaultValue={mod.story}
-              className="field"
-              placeholder="As a customer, I want to … so that …"
-            />
-          </label>
+      <div role="tablist" aria-label="Inputs" className="flex w-fit flex-wrap gap-1 rounded-lg border border-line bg-surface-2 p-1">
+        {SUBTABS.map((t) => (
+          // Links, not buttons: a viewer's disabled fieldset would switch buttons off, but tabs must still work.
+          <a
+            key={t.key}
+            href={`?tab=inputs&in=${t.key}`}
+            role="tab"
+            aria-selected={tab === t.key}
+            aria-controls={`inputs-${t.key}`}
+            onClick={(e) => {
+              e.preventDefault();
+              pick(t.key);
+            }}
+            className={`flex h-8 items-center gap-1.5 rounded-md px-3 text-[13px] ${tab === t.key ? "bg-surface font-medium text-ink shadow-sm" : "text-muted hover:text-ink"}`}
+          >
+            {t.label}
+            {status[t.key] && <span className={`font-mono text-[11px] ${status[t.key] === "✓" ? "text-ok" : "text-faint"}`}>{status[t.key]}</span>}
+          </a>
+        ))}
+      </div>
+
+      <div {...panel("app")}>
+        <p className="-mb-1 text-[13px] text-muted">What the agents test: the builds, the web app and the design to compare with.</p>
+        <div className="grid items-start gap-4 lg:grid-cols-2">
+          <BuildUpload moduleId={mod.id} platform="android" build={builds.android} />
+          <BuildUpload moduleId={mod.id} platform="ios" build={builds.ios} />
+          <fieldset className="grid gap-3 card p-4">
+            <legend className="label px-1">Web app</legend>
+            <label className="grid gap-1 text-sm">
+              Start URL (staging or QA only)
+              <input id="webUrl" name="webUrl" defaultValue={mod.webUrl} className="field" placeholder="https://qa.example.com/login" />
+            </label>
+            <p className="text-xs text-muted">
+              The web agent opens this page in Chromium, follows links on the same site and tests the forms it finds. It never
+              presses log out, delete, pay, register or sign up.
+            </p>
+          </fieldset>
+          <fieldset className="grid gap-3 card p-4">
+            <legend className="label px-1">Figma design</legend>
+            <label className="grid gap-1 text-sm">
+              Figma file or frame link
+              <input
+                id="figmaUrl"
+                name="figmaUrl"
+                defaultValue={mod.figmaUrl}
+                className="field"
+                placeholder="https://www.figma.com/design/…?node-id=…"
+              />
+            </label>
+            <p className="text-xs text-muted">
+              A link with <code>node-id</code> points at one frame or page. Fetching designs needs <code>FIGMA_TOKEN</code> in
+              .env (read-only file content scope).
+            </p>
+          </fieldset>
         </div>
-        <label className="grid gap-1 text-sm">
-          Acceptance criteria (one per line)
-          <textarea
-            id="acceptanceCriteria"
-            name="acceptanceCriteria"
-            defaultValue={mod.acceptanceCriteria}
-            rows={5}
-            className="field"
-            placeholder={"AC1: …\nAC2: …"}
-          />
-        </label>
-        <label className="grid gap-1 text-sm">
-          <span>
-            Test data: login, OTP, coupons… <span className="text-muted">(the agents read <code>email:</code>, <code>password:</code> and <code>otp:</code> lines)</span>
-          </span>
-          <textarea id="testData" name="testData" defaultValue={mod.testData} rows={4} className="field" />
-        </label>
-      </fieldset>
+      </div>
 
-      <fieldset className="grid gap-3 card p-4">
-        <legend className="label px-1">API</legend>
-        <div className="grid gap-3 sm:grid-cols-2">
+      <div {...panel("story")}>
+        <fieldset className="grid gap-3 card p-4">
+          <legend className="label px-1">User story</legend>
+          <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)]">
+            <label className="grid gap-1 text-sm">
+              Story key
+              <input id="storyKey" name="storyKey" defaultValue={mod.storyKey ?? ""} className="field" placeholder="FG-231" />
+            </label>
+            <label className="grid gap-1 text-sm">
+              Story
+              <input
+                id="story"
+                name="story"
+                defaultValue={mod.story}
+                className="field"
+                placeholder="As a customer, I want to … so that …"
+              />
+            </label>
+          </div>
           <label className="grid gap-1 text-sm">
-            Base URL (staging only)
-            <input
-              id="apiBaseUrl"
-              name="apiBaseUrl"
-              defaultValue={mod.apiBaseUrl}
+            Acceptance criteria (one per line)
+            <textarea
+              id="acceptanceCriteria"
+              name="acceptanceCriteria"
+              defaultValue={mod.acceptanceCriteria}
+              rows={5}
               className="field"
-              placeholder="https://staging.example.com/api"
+              placeholder={"AC1: …\nAC2: …"}
             />
           </label>
           <label className="grid gap-1 text-sm">
-            Auth header (optional)
-            <input
-              id="apiAuthHeader"
-              name="apiAuthHeader"
-              defaultValue={mod.apiAuthHeader}
-              className="field"
-              placeholder="Authorization: Bearer <test token>"
-              autoComplete="off"
-            />
+            <span>
+              Test data: login, OTP, coupons… <span className="text-muted">(the agents read <code>email:</code>, <code>password:</code> and <code>otp:</code> lines)</span>
+            </span>
+            <textarea id="testData" name="testData" defaultValue={mod.testData} rows={4} className="field" />
           </label>
-        </div>
-        <label className="grid gap-1 text-sm">
-          OpenAPI / Swagger spec (JSON or YAML)
-          <textarea id="apiSpec" name="apiSpec" defaultValue={mod.apiSpec} rows={12} className="field" spellCheck={false} />
-        </label>
-        <p className="text-xs text-muted">
-          Use a staging environment and test credentials only. The API agent sends real requests to this URL.
-        </p>
-      </fieldset>
+        </fieldset>
+      </div>
 
-      <fieldset className="grid gap-3 card p-4">
-        <legend className="label px-1">Web app</legend>
-        <label className="grid gap-1 text-sm">
-          Start URL (staging or QA only)
-          <input id="webUrl" name="webUrl" defaultValue={mod.webUrl} className="field" placeholder="https://qa.example.com/login" />
-        </label>
-        <p className="text-xs text-muted">
-          The web agent opens this page in Chromium, follows links on the same site and tests the forms it finds. It never
-          presses log out, delete, pay, register or sign up.
-        </p>
-      </fieldset>
-
-      <fieldset className="grid gap-3 card p-4">
-        <legend className="label px-1">Figma design</legend>
-        <label className="grid gap-1 text-sm">
-          Figma file or frame link
-          <input
-            id="figmaUrl"
-            name="figmaUrl"
-            defaultValue={mod.figmaUrl}
-            className="field"
-            placeholder="https://www.figma.com/design/…?node-id=…"
-          />
-        </label>
-        <p className="text-xs text-muted">
-          A link with <code>node-id</code> points at one frame or page. Fetching designs needs <code>FIGMA_TOKEN</code> in
-          .env (read-only file content scope).
-        </p>
-      </fieldset>
-
-      <details className="rounded-lg border border-line bg-surface px-4 py-3 text-sm" open={!!mod.targetPath}>
-        <summary className="cursor-pointer text-muted">Advanced (optional): path to this module&apos;s screen</summary>
-        <div className="mt-3 grid gap-2">
+      <div {...panel("api")}>
+        <fieldset className="grid gap-3 card p-4">
+          <legend className="label px-1">API</legend>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-1 text-sm">
+              Base URL (staging only)
+              <input
+                id="apiBaseUrl"
+                name="apiBaseUrl"
+                defaultValue={mod.apiBaseUrl}
+                className="field"
+                placeholder="https://staging.example.com/api"
+              />
+            </label>
+            <label className="grid gap-1 text-sm">
+              Auth header (optional)
+              <input
+                id="apiAuthHeader"
+                name="apiAuthHeader"
+                defaultValue={mod.apiAuthHeader}
+                className="field"
+                placeholder="Authorization: Bearer <test token>"
+                autoComplete="off"
+              />
+            </label>
+          </div>
+          <label className="grid gap-1 text-sm">
+            OpenAPI / Swagger spec (JSON or YAML)
+            <textarea id="apiSpec" name="apiSpec" defaultValue={mod.apiSpec} rows={12} className="field" spellCheck={false} />
+          </label>
           <p className="text-xs text-muted">
-            Usually not needed: the agents find the screen from the words in the story. Add steps only for a screen they
-            cannot reach on their own. One step per line, same for web and mobile.
+            Use a staging environment and test credentials only. The API agent sends real requests to this URL.
           </p>
-          <textarea
-            id="targetPath"
-            name="targetPath"
-            defaultValue={mod.targetPath}
-            rows={4}
-            className="field font-mono text-xs"
-            spellCheck={false}
-            placeholder={'login\ntap "Shop"\ntap "Running shoes"\ntap "Add to cart"'}
-          />
-          <p className="text-xs text-muted">
-            <code>login</code> · <code>open /cart</code> (web URL or app deep link) · <code>tap &quot;…&quot;</code> ·{" "}
-            <code>type &quot;…&quot; into &quot;…&quot;</code> · <code>back</code> · <code>wait 2</code>
-          </p>
-        </div>
-      </details>
+        </fieldset>
+      </div>
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div {...panel("path")}>
+        <fieldset className="grid gap-3 card p-4">
+          <legend className="label px-1">Path to this module&apos;s screen (optional)</legend>
+              <p className="text-xs text-muted">
+                Usually not needed: the agents find the screen from the words in the story. Add steps only for a screen they
+                cannot reach on their own. One step per line, same for web and mobile.
+              </p>
+              <textarea
+                id="targetPath"
+                name="targetPath"
+                defaultValue={mod.targetPath}
+                rows={4}
+                className="field font-mono text-xs"
+                spellCheck={false}
+                placeholder={'login\ntap "Shop"\ntap "Running shoes"\ntap "Add to cart"'}
+              />
+              <p className="text-xs text-muted">
+                <code>login</code> · <code>open /cart</code> (web URL or app deep link) · <code>tap &quot;…&quot;</code> · <code>tap? &quot;…&quot;</code> (only if shown) ·{" "}
+                <code>type &quot;…&quot; into &quot;…&quot;</code> · <code>back</code> · <code>wait 2</code>
+              </p>
+        </fieldset>
+      </div>
+
+      <div className="sticky bottom-0 -mx-1 flex flex-wrap items-center gap-3 border-t border-line bg-bg/85 px-1 py-3 backdrop-blur">
         <button className="btn btn-primary" disabled={pending}>
           {pending ? "Saving…" : "Save inputs"}
         </button>
+        <span className="text-xs text-muted">Saves every tab. Builds save as soon as they upload.</span>
         {state && (
           <span role="status" className={`text-sm font-medium ${state.ok ? "text-ok" : "text-blocker"}`}>
             {state.message}
@@ -176,7 +236,7 @@ type Build = { name: string; id: string; version: string; uploadedAt: Date | nul
 
 const PLATFORM = {
   android: {
-    legend: "Mobile build (Android)",
+    legend: "Android build",
     route: "apk",
     ext: [".apk"],
     accept: ".apk,application/vnd.android.package-archive",
@@ -185,13 +245,13 @@ const PLATFORM = {
     wrong: "Choose an .apk file.",
   },
   ios: {
-    legend: "Mobile build (iOS simulator)",
+    legend: "iOS build",
     route: "ios",
-    ext: [".zip"],
-    accept: ".zip,application/zip",
+    ext: [".ipa", ".zip"],
+    accept: ".ipa,.zip,application/zip",
     noun: "iOS build",
-    hint: "No build yet. In Xcode, build for an iOS Simulator, then zip the .app from Products/Debug-iphonesimulator and upload the .zip. (.ipa files for real iPhones cannot run on the simulator.)",
-    wrong: "Choose a .zip of the simulator .app.",
+    hint: "No build yet. Upload the .ipa (TestFlight, ad-hoc or development); it is converted to run on the iOS Simulator. A zipped simulator .app also works.",
+    wrong: "Choose an .ipa, or a .zip of the simulator .app.",
   },
 } as const;
 
@@ -216,7 +276,11 @@ export function BuildUpload({ moduleId, platform, build }: { moduleId: string; p
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Upload failed");
-      setState({ busy: false, ok: true, msg: `Uploaded: ${data.label || data.package} ${data.version}` });
+      setState({
+        busy: false,
+        ok: true,
+        msg: `Uploaded: ${data.label || data.package} ${data.version}${data.converted ? " · converted from an iPhone build to run on the simulator" : ""}`,
+      });
       router.refresh();
     } catch (err) {
       setState({ busy: false, ok: false, msg: (err as Error).message });

@@ -29,39 +29,48 @@
   --trivial-bg: #f4f4f5;
   --ok-bg: #f0fdf4;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 1px rgba(0, 0, 0, 0.03);
+  --shadow-hover: 0 6px 20px -8px rgba(79, 70, 229, 0.18), 0 2px 6px -2px rgba(0, 0, 0, 0.06);
+  --glow-1: rgba(99, 102, 241, 0.17);
+  --glow-2: rgba(168, 85, 247, 0.11);
+  --glow-3: rgba(14, 165, 233, 0.08);
+  --glass: rgba(255, 255, 255, 0.72);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #09090b;
-    --surface: #111113;
-    --surface-2: #18181b;
-    --hover: #1c1c1f;
-    --ink: #fafafa;
-    --ink-2: #d4d4d8;
-    --muted: #a1a1aa;
-    --faint: #71717a;
-    --line: #26262b;
-    --line-2: #323238;
-    --accent: #818cf8;
-    --accent-ink: #0b0b12;
-    --accent-soft: #1e1b4b;
-    --accent-text: #c7d2fe;
-    --blocker: #f87171;
-    --critical: #fb923c;
-    --major: #fbbf24;
-    --minor: #60a5fa;
-    --trivial: #a1a1aa;
-    --ok: #4ade80;
-    --blocker-bg: #2a1215;
-    --critical-bg: #2a1708;
-    --major-bg: #2a2108;
-    --minor-bg: #0f1d33;
-    --trivial-bg: #1c1c1f;
-    --ok-bg: #0d2416;
-    --shadow: none;
-    color-scheme: dark;
-  }
+/* Dark: only when picked in the theme switch; light is the default. */
+:root[data-theme="dark"] {
+  --bg: #09090b;
+  --surface: #111113;
+  --surface-2: #18181b;
+  --hover: #1c1c1f;
+  --ink: #fafafa;
+  --ink-2: #d4d4d8;
+  --muted: #a1a1aa;
+  --faint: #71717a;
+  --line: #26262b;
+  --line-2: #323238;
+  --accent: #818cf8;
+  --accent-ink: #0b0b12;
+  --accent-soft: #1e1b4b;
+  --accent-text: #c7d2fe;
+  --blocker: #f87171;
+  --critical: #fb923c;
+  --major: #fbbf24;
+  --minor: #60a5fa;
+  --trivial: #a1a1aa;
+  --ok: #4ade80;
+  --blocker-bg: #2a1215;
+  --critical-bg: #2a1708;
+  --major-bg: #2a2108;
+  --minor-bg: #0f1d33;
+  --trivial-bg: #1c1c1f;
+  --ok-bg: #0d2416;
+  --shadow: none;
+  --shadow-hover: 0 8px 24px -10px rgba(129, 140, 248, 0.35);
+  --glow-1: rgba(99, 102, 241, 0.16);
+  --glow-2: rgba(168, 85, 247, 0.10);
+  --glow-3: rgba(14, 165, 233, 0.06);
+  --glass: rgba(17, 17, 19, 0.72);
+  color-scheme: dark;
 }
 
 @theme inline {
@@ -89,10 +98,23 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/* Soft colour glow behind the app; cards stay solid so text keeps full contrast. */
 body {
-  background: var(--bg);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(900px 520px at 100% -8%, var(--glow-1), transparent 65%),
+    radial-gradient(700px 460px at 18% -12%, var(--glow-2), transparent 60%),
+    radial-gradient(800px 600px at 60% 110%, var(--glow-3), transparent 65%);
+  background-attachment: fixed;
+}
+
+/* Sidebar: frosted, so the glow shows through a little */
+.glass {
+  background: var(--glass);
+  backdrop-filter: saturate(160%) blur(14px);
+  -webkit-backdrop-filter: saturate(160%) blur(14px);
 }
 h1,
 h2,
@@ -274,4 +296,91 @@ summary:focus-visible {
   border-radius: 50%;
   background: var(--ok);
   box-shadow: 0 0 0 3px var(--ok-bg);
+}
+
+/* ---------- motion: short and soft ---------- */
+@keyframes page-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.page-enter {
+  animation: page-enter 0.32s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+/* Cards and rows rise in one after another on a fresh page */
+.page-enter .card {
+  animation: page-enter 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.page-enter .card:nth-of-type(2) { animation-delay: 40ms; }
+.page-enter .card:nth-of-type(3) { animation-delay: 80ms; }
+.page-enter .card:nth-of-type(4) { animation-delay: 120ms; }
+.page-enter .card:nth-of-type(n + 5) { animation-delay: 160ms; }
+
+.card,
+.btn,
+.field,
+.badge,
+a,
+summary {
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.22s ease,
+    color 0.18s ease,
+    transform 0.18s ease;
+}
+a.card:hover,
+.card-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-hover);
+  border-color: var(--line-2);
+}
+.btn:active {
+  transform: scale(0.98);
+}
+.btn-primary:hover,
+.btn-accent:hover {
+  box-shadow: var(--shadow-hover);
+}
+.field:focus {
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+@keyframes live-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px var(--ok-bg); }
+  50% { box-shadow: 0 0 0 6px transparent; }
+}
+.dot-live {
+  animation: live-pulse 1.8s ease-in-out infinite;
+}
+
+.prog > i {
+  transition: width 0.6s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+/* A soft moving sheen on bars of runs still in progress */
+@keyframes sheen {
+  from { background-position: -200px 0; }
+  to { background-position: 200px 0; }
+}
+.prog.live > i {
+  background-image: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  background-size: 200px 100%;
+  background-repeat: no-repeat;
+  animation: sheen 1.4s linear infinite;
+}
+
+details > summary .chev,
+details[open] > summary .chev {
+  transition: transform 0.2s ease;
+}
+details[open] > summary .chev {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

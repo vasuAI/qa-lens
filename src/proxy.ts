@@ -14,5 +14,8 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // Next's own requests (/_next/: assets and the dev hot-reload socket) never need a session.
+  // Build uploads (APK, iOS zip) skip the proxy: a proxy buffers request bodies (10 MB by default), which
+  // would cut large builds short. Those routes check the session and role themselves (apiUser("QA")).
+  matcher: ["/((?!_next/|favicon.ico|api/modules/[^/]+/(?:apk|ios)$).*)"],
 };
