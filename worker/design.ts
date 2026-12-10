@@ -55,7 +55,7 @@ export async function runDesignCompare(
   try {
     await note(`Started (AI mode: ${aiMode()})`, { status: "RUNNING", startedAt: new Date() });
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
-    if (!mod.figmaUrl) throw new Error("Add the Figma link in Inputs first.");
+    if (!mod.figmaUrl) throw new Error("Add the Figma link in Setup first.");
 
     const mobileRun = await db.run.findFirst({
       where: { moduleId, agent: source, status: "DONE" },
@@ -68,7 +68,7 @@ export async function runDesignCompare(
     await note(`Using ${appSteps.length} screenshots from the mobile run of ${mobileRun.createdAt.toLocaleString("en-IN")}`);
     if (appSteps.length <= 1) {
       await note(
-        "Only one app screen was captured — the mobile/iOS run likely stopped early (often missing Test data for login, or a Screen path failure). Fix Inputs and re-run the iOS/Android agent first for a fuller compare.",
+        "Only one app screen was captured — the mobile/iOS run likely stopped early (often missing Test data for login, or a Screen path failure). Fix Setup and re-run the iOS/Android agent first for a fuller compare.",
       );
     }
 

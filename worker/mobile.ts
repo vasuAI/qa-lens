@@ -75,7 +75,7 @@ export async function runMobileAgent(
     const pathNeedsAccount = pathCheck.steps.some((s) => s.kind === "login" || s.kind === "reach");
     if (opts.useTestAccount && pathNeedsAccount && !hasLoginCredentials(mod.testData)) {
       throw new Error(
-        "Screen path needs a test account. Open Inputs → Story & test data, add email: and password: lines, Save, then re-run.",
+        "Screen path needs a test account. Open Setup → Story & test data, add email: and password: lines, Save, then re-run.",
       );
     }
 
@@ -84,14 +84,14 @@ export async function runMobileAgent(
     let buildName: string;
     if (ios) {
       const appPath = iosAppPath(moduleId);
-      if (!mod.iosBundleId || !appPath) throw new Error("Upload an iOS simulator build (.zip of the .app) in Inputs before running the iOS agent.");
+      if (!mod.iosBundleId || !appPath) throw new Error("Upload an iOS simulator build (.zip of the .app) in Setup before running the iOS agent.");
       pkg = mod.iosBundleId;
       buildName = `${mod.iosName} · ${pkg} v${mod.iosVersion}`;
       const executable = path.basename(appPath, ".app");
       device = await ensureIosDevice({ bundleId: pkg, executable: await iosExecutable(appPath, executable), appPath }, (m) => note(m));
     } else {
       const apk = apkPath(moduleId);
-      if (!mod.apkPackage || !existsSync(apk)) throw new Error("Upload an APK in Inputs before running the mobile agent.");
+      if (!mod.apkPackage || !existsSync(apk)) throw new Error("Upload an APK in Setup before running the mobile agent.");
       pkg = mod.apkPackage;
       buildName = `${mod.apkName} · ${pkg} v${mod.apkVersion}`;
       device = new AndroidApp(await ensureDevice((m) => note(m)), { pkg, activity: mod.apkActivity, apk });
@@ -359,7 +359,7 @@ export async function runMobileAgent(
             title: "Screen path could not be followed",
             severity: "CRITICAL",
             category: "Functional",
-            expected: "The agent reaches the screen using the steps in Inputs → Screen path",
+            expected: "The agent reaches the screen using the steps in Setup → Screen path",
             actual: log.filter((l) => /Path step .* failed/.test(l)).at(-1)?.replace(/^\d{2}:\d{2}:\d{2}\s+/, "") || "A path step failed",
             confidence: 95,
             reasoning: "A Screen path was set for this module, so the agent did not explore other screens after the failure.",

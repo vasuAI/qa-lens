@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { changeOwnPassword, createUser, login, resetPassword, setupAdmin, type FormState } from "./auth-actions";
 
 function Status({ state }: { state: FormState }) {
@@ -14,18 +14,36 @@ function Status({ state }: { state: FormState }) {
 
 export function LoginForm({ next }: { next: string }) {
   const [state, action, pending] = useActionState<FormState, FormData>(login, null);
+  const [shown, setShown] = useState(false);
   return (
-    <form action={action} className="grid gap-3">
+    <form action={action} className="grid gap-5">
       <input type="hidden" name="next" value={next} />
-      <label className="grid gap-1 text-sm">
-        Email
-        <input name="email" type="email" required autoComplete="username" className="field" autoFocus />
+      <label className="grid gap-1.5 text-sm font-medium">
+        Work email
+        <input name="email" type="email" required autoComplete="username" className="field !h-11 font-normal" placeholder="name@company.com" autoFocus />
       </label>
-      <label className="grid gap-1 text-sm">
-        Password
-        <input name="password" type="password" required autoComplete="current-password" className="field" />
-      </label>
-      <button className="btn btn-primary justify-center" disabled={pending}>
+      <div className="grid gap-1.5 text-sm font-medium">
+        <label htmlFor="login-password">Password</label>
+        <div className="relative">
+          <input
+            id="login-password"
+            name="password"
+            type={shown ? "text" : "password"}
+            required
+            autoComplete="current-password"
+            className="field !h-11 !pr-16 font-normal"
+          />
+          <button
+            type="button"
+            onClick={() => setShown(!shown)}
+            aria-label={shown ? "Hide password" : "Show password"}
+            className="absolute inset-y-1 right-1 rounded-md px-3 text-[13px] text-ink-2 hover:bg-hover"
+          >
+            {shown ? "Hide" : "Show"}
+          </button>
+        </div>
+      </div>
+      <button className="btn btn-primary !h-11 !text-sm" disabled={pending}>
         {pending ? "Signing in…" : "Sign in"}
       </button>
       <Status state={state} />

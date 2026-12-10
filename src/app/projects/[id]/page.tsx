@@ -116,7 +116,7 @@ async function ProjectView({ params }: { params: Promise<{ id: string }> }) {
         ) : (
           <div className="card grid justify-items-start gap-1 p-6">
             <h2 className="text-[15px] font-semibold">Add the first module</h2>
-            <p className="text-sm text-muted">A module is one feature or user story, like &quot;Login&quot; or &quot;Checkout &amp; Payment&quot;. Each gets its own inputs, test cases, runs and issues.</p>
+            <p className="text-sm text-muted">A module is one feature or user story, like &quot;Login&quot; or &quot;Checkout &amp; Payment&quot;. Each gets its own setup, test cases, runs and issues.</p>
           </div>
         )}
 

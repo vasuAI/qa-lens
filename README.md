@@ -15,7 +15,7 @@ npm run dev          # web app on http://localhost:3000 + background worker
 ```
 
 The first time you open http://localhost:3000 it asks you to create the admin account. Admins add the team
-under **Users** with one of three roles: **Admin** (everything + users), **QA** (edit inputs, run agents, review
+under **Users** with one of three roles: **Admin** (everything + users), **QA** (edit the setup, run agents, review
 issues, send to Jira) or **Viewer** (read-only, CSV export).
 
 Open **FoodGo (demo)** → **Checkout & Payment**, then:
@@ -30,7 +30,7 @@ that breaks on phones, and a dashboard whose orders API returns 500. The agent l
 from Test data and crawls the pages behind the login too. Needs `npx playwright install chromium` once.
 
 iOS agent demo: `./demo/ios/build.sh` builds a small SwiftUI app for the simulator
-(`storage/demo/FoodGoDemo-simulator.zip`). Upload it in **FoodGo (demo) → iOS app → Inputs → Mobile build (iOS
+(`storage/demo/FoodGoDemo-simulator.zip`). Upload it in **FoodGo (demo) → iOS app → Setup → Mobile build (iOS
 simulator)**, then **Run iOS agent**. It has two planted bugs: an empty login shows no message, and "Today's offers"
 crashes. Needs Xcode; the first run builds WebDriverAgent (a few minutes). Your own app: upload its `.ipa` (TestFlight, ad-hoc
 or development build). On an Apple Silicon Mac the portal converts it to run on the simulator: it retags each binary
@@ -44,7 +44,7 @@ The web and mobile agents read the story and acceptance criteria: buttons and li
 and the screen that shows most of them is the module's target screen. Forms found after logging in are tested too (the
 agent logs in again before each test).
 
-**Screen path** (Inputs → Screen path) is optional and project-agnostic:
+**Screen path** (Setup → Screen path) is optional and project-agnostic:
 
 1. **Best:** `go to "Edit Profile"` — name the destination. Agents find that screen and auto-skip tutorials
    (Next, Get Started, Skip…). You do not need every intermediate tap.

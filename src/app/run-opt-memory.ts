@@ -1,6 +1,6 @@
 /**
  * Run-tab checkbox choices for this browser tab.
- * Survives Inputs ↔ Run (and soft refresh) because the panel unmounts on every tab change.
+ * Survives Setup ↔ Run (and soft refresh) because the panel unmounts on every tab change.
  * Cleared on hard reload — unlike sessionStorage / localStorage.
  */
 

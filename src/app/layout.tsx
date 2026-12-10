@@ -30,7 +30,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <Sidebar />
             </Suspense>
             <main className="min-w-0 flex-1">
-              <div className="mx-auto w-full max-w-[1240px] px-4 py-6 md:px-8">{children}</div>
+              {/* The sign-in page fills the window; other pages keep the centred column. */}
+              <div className="mx-auto w-full max-w-[1240px] px-4 py-6 has-[.login-page]:max-w-none! has-[.login-page]:p-0! md:px-8">{children}</div>
             </main>
           </div>
         </Providers>

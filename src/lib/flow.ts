@@ -3,7 +3,7 @@
  *
  * 1. Story keywords (always): words from the story and acceptance criteria. Explorers try matching
  *    buttons and links first, and the first screen that shows them is treated as the target screen.
- * 2. Optional path (Inputs → Screen path). Prefer naming the destination — you do not need every
+ * 2. Optional path (Setup → Screen path). Prefer naming the destination — you do not need every
  *    intermediate tap (tutorials, Next, Get Started are advanced automatically):
  *      go to "Edit Profile"          find/navigate to that screen (best when the exact taps are unknown)
  *      login                         log in with the test account from Test data
