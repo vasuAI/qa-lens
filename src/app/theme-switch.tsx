@@ -1,14 +1,39 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 type Theme = "light" | "dark";
 const KEY = "qa-lens-theme";
 
-function apply(t: Theme) {
-  if (t === "dark") document.documentElement.setAttribute("data-theme", "dark");
-  else document.documentElement.removeAttribute("data-theme");
+let current: Theme | undefined;
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
 }
+
+function read(): Theme {
+  if (!current) {
+    current = "light";
+    try {
+      if (localStorage.getItem(KEY) === "dark") current = "dark";
+    } catch {}
+  }
+  return current;
+}
+
+function pick(t: Theme) {
+  current = t;
+  try {
+    if (t === "light") localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY, t);
+  } catch {}
+  listeners.forEach((l) => l());
+}
+
+/** The picked theme. Astryx's root Theme (providers.tsx) writes it to <html data-theme>. */
+export const useThemeMode = () => useSyncExternalStore(subscribe, read, () => "light" as const);
 
 const ICON: Record<Theme, React.ReactNode> = {
   light: (
@@ -26,22 +51,7 @@ const ICON: Record<Theme, React.ReactNode> = {
 
 /** Light (default) or Dark. The choice is kept in this browser only. */
 export function ThemeSwitch() {
-  const [theme, setTheme] = useState<Theme>("light");
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(KEY) as Theme | null;
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from the browser after hydration
-      if (saved === "dark") setTheme("dark");
-    } catch {}
-  }, []);
-  const pick = (t: Theme) => {
-    setTheme(t);
-    apply(t);
-    try {
-      if (t === "light") localStorage.removeItem(KEY);
-      else localStorage.setItem(KEY, t);
-    } catch {}
-  };
+  const theme = useThemeMode();
   return (
     <div role="radiogroup" aria-label="Theme" className="inline-flex gap-0.5 rounded-lg border border-line bg-surface-2 p-0.5">
       {(["light", "dark"] as const).map((t) => (
@@ -63,4 +73,4 @@ export function ThemeSwitch() {
 }
 
 /** Runs before the page paints, so a saved theme never flashes the other one first. */
-export const THEME_INIT = `try{var t=localStorage.getItem("${KEY}");if(t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}`;
+export const THEME_INIT = `try{var t=localStorage.getItem("${KEY}");document.documentElement.setAttribute("data-theme",t==="dark"?t:"light")}catch(e){}`;

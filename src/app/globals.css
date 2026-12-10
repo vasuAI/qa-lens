@@ -1,4 +1,19 @@
 @import "tailwindcss";
+@import "@astryxdesign/core/reset.css";
+@import "@astryxdesign/core/astryx.css";
+
+/* Astryx's theme styles bare headings and text; keep the app's own look for them. */
+@layer base {
+  :where(h1, h2, h3, h4, h5, h6, p) {
+    font: inherit;
+    color: inherit;
+  }
+  :where(small, code, pre) {
+    font-weight: inherit;
+    line-height: inherit;
+    color: inherit;
+  }
+}
 
 /* Neutral zinc surfaces, one indigo accent; severity colour only on small badges. */
 :root {
