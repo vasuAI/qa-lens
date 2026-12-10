@@ -30,7 +30,7 @@ export async function Sidebar() {
   const initials = user.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
   return (
-    <aside className="flex shrink-0 flex-col gap-5 glass border-b border-line px-3 py-4 md:sticky md:top-0 md:h-screen md:w-[248px] md:overflow-y-auto md:border-r md:border-b-0">
+    <aside className="flex shrink-0 flex-col gap-5 border-b border-line px-3 py-4 md:sticky md:top-0 md:h-screen md:w-[248px] md:overflow-y-auto md:border-r md:border-b-0">
       <Link href="/" className="flex items-center gap-2.5 px-2 font-semibold tracking-tight">
         <span className="grid size-[22px] place-items-center rounded-md bg-ink">
           <span className="size-[9px] rounded-full border-2 border-surface" />

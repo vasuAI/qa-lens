@@ -16,7 +16,10 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.10.0",
+    "@astryxdesign/core": "^0.7.22",
+    "@astryxdesign/theme-neutral": "^0.7.22",
     "@prisma/client": "^6.19.3",
+    "@stylexjs/stylex": "^0.19.2",
     "appium-webdriveragent": "^9.15.3",
     "fast-xml-parser": "^5.12.1",
     "mammoth": "^1.13.1",
@@ -33,6 +36,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@astryxdesign/cli": "^0.7.22",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",

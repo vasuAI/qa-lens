@@ -209,7 +209,7 @@ export async function runWebAgent(
       total: MAX_PAGES,
     });
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
-    if (!mod.webUrl) throw new Error("Add the web app URL in Inputs before running the web agent.");
+    if (!mod.webUrl) throw new Error("Add the web app URL in Setup before running the web agent.");
     const start = new URL(mod.webUrl);
     const origin = start.origin;
     const dir = runDir(runId);

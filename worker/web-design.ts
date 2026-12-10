@@ -46,7 +46,7 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
   try {
     await note("Started", { status: "RUNNING", startedAt: new Date() });
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
-    if (!mod.figmaUrl) throw new Error("Add the Figma link in Inputs first.");
+    if (!mod.figmaUrl) throw new Error("Add the Figma link in Setup first.");
     const webRun = await db.run.findFirst({ where: { moduleId, agent: "Web", status: "DONE" }, orderBy: { createdAt: "desc" } });
     const webSteps = ((webRun?.steps ?? []) as WebStep[]).filter((s) => (s.status ?? 200) < 400);
     if (!webRun || !webSteps.length) throw new Error("Run the web agent first, so there are pages to compare with the design.");

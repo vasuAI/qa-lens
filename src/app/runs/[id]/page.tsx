@@ -60,7 +60,7 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
   const warnings: string[] = [];
   if (steps.length >= 10 && dateTaps / steps.length >= 0.25) {
     warnings.push(
-      `${dateTaps} of ${steps.length} steps were taps on date chips, so the explorer ran out of steps early. Add a path in Inputs › Advanced, or raise the step limit, to reach the remaining screens.`,
+      `${dateTaps} of ${steps.length} steps were taps on date chips, so the explorer ran out of steps early. Add a path in Setup › Advanced, or raise the step limit, to reach the remaining screens.`,
     );
   }
   for (const l of lines) {

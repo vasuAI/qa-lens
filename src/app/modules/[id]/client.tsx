@@ -296,7 +296,7 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
       <input type="hidden" name="story" value={submitted.story} />
       <input type="hidden" name="acceptanceCriteria" value={submitted.criteria} />
       <input type="hidden" name="testData" value={submitted.testData} />
-      <div role="tablist" aria-label="Inputs" className="flex w-fit flex-wrap gap-1 rounded-lg border border-line bg-surface-2 p-1">
+      <div role="tablist" aria-label="Setup" className="flex w-fit flex-wrap gap-1 rounded-lg border border-line bg-surface-2 p-1">
         {SUBTABS.map((t) => (
           // Links, not buttons: a viewer's disabled fieldset would switch buttons off, but tabs must still work.
           <a
@@ -544,7 +544,7 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
       {showSave && (
         <div className="sticky bottom-0 -mx-1 flex flex-wrap items-center gap-3 border-t border-line bg-bg/85 px-1 py-3 backdrop-blur">
           <button className="btn btn-primary" disabled={pending}>
-            {pending ? "Saving…" : "Save inputs"}
+            {pending ? "Saving…" : "Save setup"}
           </button>
           <span className="text-xs text-muted">Saves every tab. A story file is saved as soon as you choose it.</span>
           {state && (

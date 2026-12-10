@@ -28,7 +28,7 @@ import { AutoRefresh, InputsForm, JiraButton, RunCheck } from "./client";
 
 type Tab = "inputs" | "cases" | "run" | "issues";
 const TABS: { key: Tab; label: string }[] = [
-  { key: "inputs", label: "Inputs" },
+  { key: "inputs", label: "Setup" },
   { key: "cases", label: "Test cases" },
   { key: "run", label: "Run" },
   { key: "issues", label: "Issues report" },
@@ -109,7 +109,7 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
 
       {readOnly && (
         <p className="rounded-lg border border-line bg-surface-2 p-3 text-sm text-muted">
-          You have view-only access. Ask an admin for the QA role to edit inputs, run agents or review issues.
+          You have view-only access. Ask an admin for the QA role to edit the setup, run agents or review issues.
         </p>
       )}
       {/* A disabled fieldset turns off every form control inside it for viewers; links still work. */}
@@ -305,7 +305,7 @@ function RunPanel({
   const BUSY: Record<string, string[]> = { "Web design": ["Web", "Web design"], Mobile: ["Mobile", "Design"], iOS: ["iOS", "iOS design"] };
   const inputs = (
     <Link href={`/modules/${moduleId}?tab=inputs`} className="text-accent underline">
-      Inputs
+      Setup
     </Link>
   );
   const check = (
@@ -327,7 +327,7 @@ function RunPanel({
     />
   );
   const figmaCheck = (agent: "web" | "mobile" | "ios", what: string) =>
-    check(agent, "compareFigma", `Compare ${what} with Figma`, !!figma, !figma, figma ? "" : "Add the Figma link in Inputs to turn this on");
+    check(agent, "compareFigma", `Compare ${what} with Figma`, !!figma, !figma, figma ? "" : "Add the Figma link in Setup to turn this on");
   const again = (action: (fd: FormData) => Promise<void>, show: boolean, agent: string, source?: string) =>
     figma && show ? (
       <form action={action}>

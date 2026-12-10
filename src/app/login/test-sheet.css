@@ -1,0 +1,127 @@
+/* Sign-in test sheet (test-sheet.tsx). Plain CSS: the Tailwind rule in next.config.ts does not support CSS modules.
+   Base styles are the finished sheet, so it reads fully when animations are off. --at is each row's start. */
+.ts-pen {
+  color: #23508f;
+}
+:root[data-theme="dark"] .ts-pen {
+  color: #93b7ea;
+}
+.ts-tab {
+  padding: 6px 14px;
+  border-radius: 8px;
+  color: var(--color-ink-2);
+  transition: background-color 0.4s, color 0.4s;
+}
+.ts-tab-on {
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+/* As tall as the phone, the tallest frame, so nothing around it moves between sheets. */
+.ts-stage {
+  display: grid;
+  align-items: center;
+  height: 340px;
+}
+.ts-frame {
+  width: 100%;
+  margin: 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+.ts-top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  color: var(--color-ink-2);
+  font-size: 13px;
+}
+.ts-dots {
+  position: absolute;
+  left: 16px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-line);
+  box-shadow: 14px 0 var(--color-line), 28px 0 var(--color-line);
+}
+.ts-phone {
+  position: relative;
+  max-width: 304px;
+  padding-bottom: 24px;
+  border: 6px solid #171717;
+  border-radius: 32px;
+}
+:root[data-theme="dark"] .ts-phone {
+  border-color: #52525b;
+}
+.ts-phone .ts-top {
+  align-items: flex-end;
+  padding-bottom: 6px;
+}
+.ts-phone .ts-top::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  width: 64px;
+  height: 14px;
+  border-radius: 7px;
+  background: #171717;
+}
+.ts-phone::after {
+  content: "";
+  position: absolute;
+  bottom: 8px;
+  left: calc(50% - 48px);
+  width: 96px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-2);
+}
+:root[data-theme="dark"] .ts-phone .ts-top::before {
+  background: #52525b;
+}
+.ts-api .ts-top {
+  font-family: var(--font-mono), monospace;
+}
+
+.ts-paused * {
+  animation-play-state: paused !important;
+}
+.ts-sheet {
+  animation: ts-sheet 10.5s linear both;
+}
+.ts-checking {
+  opacity: 0;
+  animation: ts-checking 1.2s ease var(--at) both;
+}
+.ts-result {
+  animation: ts-rise 0.35s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--at) + 0.7s) both;
+}
+.ts-stroke {
+  stroke-dasharray: 1;
+  animation: ts-draw 0.4s ease-out calc(var(--at) + 0.9s) both;
+}
+.ts-ring {
+  animation-duration: 0.9s;
+}
+@keyframes ts-sheet {
+  0% { opacity: 0; transform: translateX(48px); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+  6%, 96% { opacity: 1; transform: none; animation-timing-function: ease-in; }
+  100% { opacity: 0; transform: translateX(-48px); }
+}
+@keyframes ts-rise {
+  from { opacity: 0; transform: translateY(6px); }
+}
+@keyframes ts-checking {
+  20%, 80% { opacity: 1; }
+}
+@keyframes ts-draw {
+  from { stroke-dashoffset: 1; opacity: 0; }
+  5% { opacity: 1; }
+  to { stroke-dashoffset: 0; }
+}

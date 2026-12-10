@@ -313,7 +313,7 @@ export function ScreenPathField({
                 type="button"
                 className="btn btn-ghost h-7 px-2 text-[12.5px] text-blocker"
                 onClick={() => setSteps([])}
-                title="Remove all steps (Save inputs to persist)"
+                title="Remove all steps (Save setup to persist)"
               >
                 Clear path
               </button>
@@ -534,7 +534,7 @@ export function ScreenPathField({
       <p className="text-xs text-muted">
         Syntax: <code>go to &quot;…&quot;</code> · <code>tap &quot;…&quot;</code> · <code>login</code> ·{" "}
         <code>open myapp://…</code> · <code>type &quot;…&quot; into &quot;…&quot;</code> · <code>back</code> ·{" "}
-        <code>wait 2</code>. Clear path only empties the editor — use <span className="text-ink">Save inputs</span> to
+        <code>wait 2</code>. Clear path only empties the editor — use <span className="text-ink">Save setup</span> to
         keep or remove it for good.
       </p>
     </div>

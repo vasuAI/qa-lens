@@ -105,9 +105,9 @@ async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
   try {
     await note(`Started (AI mode: ${aiMode()})`, { status: "RUNNING", startedAt: new Date() });
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
-    if (!mod.apiBaseUrl) throw new Error("Add the API base URL in Inputs before running the API agent.");
+    if (!mod.apiBaseUrl) throw new Error("Add the API base URL in Setup before running the API agent.");
     const endpoints = parseSpec(mod.apiSpec);
-    if (!endpoints.length) throw new Error("Upload an OpenAPI/Swagger spec in Inputs before running the API agent.");
+    if (!endpoints.length) throw new Error("Upload an OpenAPI/Swagger spec in Setup before running the API agent.");
 
     const approved = await db.testCase.findMany({
       where: { moduleId, status: "APPROVED", surface: { contains: "API", mode: "insensitive" } },

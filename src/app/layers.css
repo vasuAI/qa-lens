@@ -1,0 +1,2 @@
+/* Cascade order for Tailwind and Astryx. Must be imported before any other stylesheet. */
+@layer properties, reset, theme, base, astryx-base, astryx-theme, components, utilities;
