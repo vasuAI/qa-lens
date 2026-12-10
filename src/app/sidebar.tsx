@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { db } from "@/lib/db";
 import { getUser, ROLE_LABEL } from "@/lib/auth";
-import { logout } from "./auth-actions";
 import { SidebarNav } from "./sidebar-nav";
+import { SignOutButton } from "./sign-out-button";
 import { ThemeSwitch } from "./theme-switch";
 
 // Stable colour per project, from its id.
@@ -59,11 +59,7 @@ export async function Sidebar() {
             <span className="block text-xs text-muted">{ROLE_LABEL[user.role]}</span>
           </span>
         </Link>
-        <form action={logout}>
-          <button className="btn btn-ghost !h-7 !px-2 text-xs text-muted" title="Sign out">
-            Sign out
-          </button>
-        </form>
+        <SignOutButton />
       </div>
     </aside>
   );

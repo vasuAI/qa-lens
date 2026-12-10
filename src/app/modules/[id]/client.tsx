@@ -4,6 +4,7 @@ import { startTransition, useActionState, useEffect, useRef, useState } from "re
 import { useRouter } from "next/navigation";
 import { importStoryFiles, readJiraStory, saveInputs, sendToJira, type JiraState, type SaveState, type UploadedStory } from "@/app/actions";
 import { presentStory } from "@/lib/story-text";
+import { rememberedFileNames, rememberedStories, rememberFileNames, rememberStories } from "@/app/story-memory";
 import { ScreenPathField } from "./screen-path";
 
 /** Re-renders the page every few seconds while a background job is running. */
@@ -123,6 +124,12 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
   const [jira, setJira] = useState<{ busy: boolean; msg?: string; ok?: boolean }>({ busy: false });
   const [sheet, setSheet] = useState<{ busy: boolean; msg?: string; ok?: boolean }>({ busy: false });
   const [imported, setImported] = useState<UploadedStory[] | null>(null);
+  const [fileNames, setFileNames] = useState<string[]>([]);
+  useEffect(() => {
+    const stored = rememberedStories(mod.id);
+    setImported(stored?.length ? stored : null);
+    setFileNames(rememberedFileNames(mod.id));
+  }, [mod.id]);
   const sheetInput = useRef<HTMLInputElement>(null);
   const readGen = useRef(0);
   const readTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -145,7 +152,7 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
           criteria: result.acceptanceCriteria,
           testData: result.testData,
         });
-        setImported([
+        const stories = [
           {
             id: mod.id,
             name: "",
@@ -154,7 +161,9 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
             acceptanceCriteria: result.acceptanceCriteria,
             testData: result.testData,
           },
-        ]);
+        ];
+        setImported(stories);
+        rememberStories(mod.id, stories);
         setJira({ busy: false, ok: true, msg: result.message });
         pick("upload");
       });
@@ -163,6 +172,7 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
 
   async function uploadSheets(list: FileList | null) {
     if (!list?.length) return;
+    const names = [...list].map((file) => file.name);
     const body = new FormData();
     for (const file of list) body.append("files", file);
     const label = list.length === 1 ? list[0].name : `${list.length} files`;
@@ -179,7 +189,12 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
       criteria: result.acceptanceCriteria,
       testData: result.testData,
     });
-    if (result.stories?.length) setImported(result.stories);
+    if (result.stories?.length) {
+      setImported(result.stories);
+      rememberStories(mod.id, result.stories);
+    }
+    setFileNames(names);
+    rememberFileNames(mod.id, names);
     setSheet({ busy: false, ok: true, msg: result.message });
     setTab("upload");
     router.refresh();
@@ -223,7 +238,12 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
     api: mod.apiSpec ? "✓" : "",
     path: mod.targetPath ? "✓" : "",
   };
-  const shown = (imported ? visibleStories(imported, mod.id, saved) : [])
+  const savedStory: UploadedStory[] =
+    saved.story || saved.criteria || saved.testData || saved.storyKey
+      ? [{ id: mod.id, name: "", storyKey: saved.storyKey, story: saved.story, acceptanceCriteria: saved.criteria, testData: saved.testData }]
+      : [];
+  // A file uploaded this visit lists every story in it. Otherwise the story already saved on this module stays visible while you are signed in.
+  const shown = visibleStories(imported ?? savedStory, mod.id, saved)
     .map((item) => ({ item, presented: presentStory(item) }))
     .filter((entry) => entry.presented.cards.length > 0);
   const showSave = tab !== "upload" || shown.length > 0;
@@ -313,6 +333,15 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
               onChange={(e) => void uploadSheets(e.target.files)}
             />
           </label>
+          {fileNames.length > 0 && (
+            <ul className="grid gap-1">
+              {fileNames.map((name, index) => (
+                <li key={`${index}:${name}`} className="text-sm">
+                  {name}
+                </li>
+              ))}
+            </ul>
+          )}
           {sheet.msg && (
             <p role="status" className={`text-sm font-medium ${sheet.ok === false ? "text-blocker" : sheet.ok ? "text-ok" : "text-muted"}`}>
               {sheet.msg}
@@ -463,9 +492,9 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
           <ScreenPathField
             defaultValue={mod.targetPath}
             webUrl={mod.webUrl}
-            story={mod.story}
-            acceptanceCriteria={mod.acceptanceCriteria}
-            testData={mod.testData}
+            story={submitted.story}
+            acceptanceCriteria={submitted.criteria}
+            testData={submitted.testData}
             hasWeb={!!mod.webUrl}
             hasMobile={!!(builds.android.id || builds.ios.id)}
           />
@@ -497,8 +526,8 @@ function StoryBlock({ label, text }: { label: string; text: string }) {
       <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">{label}</h3>
       {bullets ? (
         <ul className="mt-2 grid list-disc gap-1.5 pl-4 text-sm leading-relaxed">
-          {lines.map((line) => (
-            <li key={line}>{line.replace(/^•\s*/, "")}</li>
+          {lines.map((line, index) => (
+            <li key={`${index}:${line}`}>{line.replace(/^•\s*/, "")}</li>
           ))}
         </ul>
       ) : (

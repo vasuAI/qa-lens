@@ -62,10 +62,13 @@ function trailLabel(s: PathStep): string {
   }
 }
 
-function readField(id: string) {
+function readField(name: string) {
   if (typeof document === "undefined") return "";
-  const el = document.getElementById(id);
-  return el && "value" in el ? String((el as HTMLInputElement | HTMLTextAreaElement).value) : "";
+  // Saved story values live on the hidden inputs. The visible story boxes stay empty on purpose.
+  const named = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`);
+  if (named) return named.value;
+  const byId = document.getElementById(name);
+  return byId && "value" in byId ? String((byId as HTMLInputElement | HTMLTextAreaElement).value) : "";
 }
 
 /** Incomplete builder rows — save is also blocked by parsePath on the serialized text. */
