@@ -19,6 +19,8 @@ export type RunMobileAgentJob = {
   compareFigma?: boolean;
   /** When true, wipe app data / login before the run. Run UI defaults this on; untick to keep login. */
   freshInstall?: boolean;
+  /** When true, run form validation / login / password checks after explore or path. Default on in the UI. */
+  runFunctionalTests?: boolean;
 };
 export type RunDesignCompareJob = { runId: string; moduleId: string; source?: "Mobile" | "iOS" };
 export type RunWebAgentJob = { runId: string; moduleId: string; useTestAccount?: boolean; compareFigma?: boolean };

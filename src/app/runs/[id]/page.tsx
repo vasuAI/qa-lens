@@ -103,6 +103,7 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
 
   const passed = results.filter((r) => r.status === "PASS").length;
   const failed = results.filter((r) => r.status === "FAIL").length;
+  const skipped = results.filter((r) => r.status === "SKIP").length;
   const sevCount = (list: { severity: Severity }[]) => SEV_ORDER.map((s) => [s, list.filter((i) => i.severity === s).length] as const).filter(([, n]) => n);
   const runLabel = AGENT_NAME[run.agent] ?? run.agent;
   const statusBadge = run.status === "DONE" ? "b-ok" : run.status === "FAILED" ? "b-blocker" : "b-accent";
@@ -178,12 +179,20 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
         {isExplore && (
           <Phase
             title="Functional tests"
-            badge={results.length ? (failed ? [`${failed} failed`, "b-blocker"] : ["All passed", "b-ok"]) : ["None", "b-neutral"]}
+            badge={
+              !results.length
+                ? ["None", "b-neutral"]
+                : failed
+                  ? [`${failed} failed`, "b-blocker"]
+                  : passed === results.length
+                    ? ["All passed", "b-ok"]
+                    : [`${skipped} skipped`, "b-neutral"]
+            }
             big={results.length ? `${passed} / ${results.length}` : "—"}
             small={results.length ? `on ${new Set(results.map((r) => r.screen)).size} form(s)` : "no forms reached"}
             pct={results.length ? (passed / results.length) * 100 : 0}
-            color={failed ? "var(--blocker)" : "var(--ok)"}
-            foot={results.length - passed - failed ? `${results.length - passed - failed} skipped` : "Validation, login, password checks"}
+            color={failed ? "var(--blocker)" : skipped && !passed ? "var(--major)" : "var(--ok)"}
+            foot={skipped ? `${skipped} skipped` : "Validation, login, password checks"}
             time=""
           />
         )}
@@ -401,21 +410,21 @@ async function latestCompare(moduleId: string, agent: string, compareAgent: stri
 
 function Phase(p: { title: string; badge: [string, string]; big: string; small: string; pct: number; color: string; foot: string; time: string; live?: boolean }) {
   return (
-    <div className="card grid content-start gap-2.5 p-4">
-      <div className="flex items-center justify-between">
-        <span className="text-[13.5px] font-semibold">{p.title}</span>
-        <span className={`badge ${p.badge[1]}`}>{p.badge[0]}</span>
+    <div className="card grid min-w-0 content-start gap-2.5 overflow-hidden p-4">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <span className="truncate text-[13.5px] font-semibold">{p.title}</span>
+        <span className={`badge shrink-0 ${p.badge[1]}`}>{p.badge[0]}</span>
       </div>
-      <div className="text-[22px] font-semibold tracking-tight">
-        {p.big}
-        <span className="ml-1.5 text-[13px] font-normal text-muted">{p.small}</span>
+      <div className="min-w-0 text-[22px] font-semibold tracking-tight">
+        <span className="align-baseline">{p.big}</span>
+        {p.small ? <span className="ml-1.5 align-baseline text-[13px] font-normal text-muted">{p.small}</span> : null}
       </div>
       <div className={`prog ${p.live ? "live" : ""}`}>
         <i style={{ width: `${Math.round(p.pct)}%`, background: p.color }} />
       </div>
-      <div className="flex justify-between gap-2 text-xs text-muted">
-        <span className="truncate">{p.foot}</span>
-        <span className="font-mono">{p.time}</span>
+      <div className="flex min-w-0 justify-between gap-2 text-xs text-muted">
+        <span className="min-w-0 truncate">{p.foot}</span>
+        <span className="shrink-0 font-mono">{p.time}</span>
       </div>
     </div>
   );

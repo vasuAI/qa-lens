@@ -377,6 +377,13 @@ function RunPanel({
             "On by default for a clean start. Untick to keep the current login and continue from Home on re-runs.",
           )}
           {figmaCheck("screens")}
+          {check(
+            "runFunctionalTests",
+            "Functional testing",
+            true,
+            false,
+            "Form checks (empty fields, wrong password, masking) on screens from explore or Screen path. Same session when path is set or Fresh install is off — no mid-run wipe.",
+          )}
           <button className="btn" disabled={!apk || busy(...BUSY.Mobile)}>
             {busy(...BUSY.Mobile) ? "Running…" : "Run Android agent"}
           </button>
@@ -398,6 +405,13 @@ function RunPanel({
             "On by default for a clean start. Untick to keep the current login and continue from Home on re-runs.",
           )}
           {figmaCheck("screens")}
+          {check(
+            "runFunctionalTests",
+            "Functional testing",
+            true,
+            false,
+            "Form checks (empty fields, wrong password, masking) on screens from explore or Screen path. Same session when path is set or Fresh install is off — no mid-run wipe.",
+          )}
           <button className="btn" disabled={!ios || busy(...BUSY.iOS)}>
             {busy(...BUSY.iOS) ? "Running…" : "Run iOS agent"}
           </button>
