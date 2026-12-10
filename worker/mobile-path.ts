@@ -203,16 +203,62 @@ function labelMatches(label: string, destination: string) {
 
 /**
  * True when we are *on* the destination screen — not when its name only appears as a bottom-tab
- * label (those stay visible on every tab). Generic for any tab name (Insights, Logs, Home, …).
+ * label (those stay visible on every tab), and not when it is still only a tappable menu/list row
+ * we still need to open (e.g. a settings list row with the same title).
  */
 function reachedDestination(nodes: UiNode[], text: string) {
   const want = norm(text);
   if (!want) return false;
   const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
-  return nodes.some((n) => {
-    if (n.editable || inTabBar(n, maxY)) return false;
-    return labelMatches(labelOf(n), text);
+  const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
+  // Clickable menu / match row with this label = gateway, not arrival.
+  const stillToOpen = nodes.some((n) => {
+    if (!n.clickable || n.editable || inTabBar(n, maxY)) return false;
+    if (!labelMatches(labelOf(n), text)) return false;
+    const kind = classifyNav(n, maxX, maxY, text);
+    return kind === "menu" || kind === "match";
   });
+  if (stillToOpen) return false;
+  if (
+    nodes.some((n) => {
+      if (n.editable || inTabBar(n, maxY)) return false;
+      if (n.clickable) {
+        const kind = classifyNav(n, maxX, maxY, text);
+        if (kind === "menu" || kind === "match" || kind === "tab") return false;
+      }
+      return labelMatches(labelOf(n), text);
+    })
+  ) {
+    return true;
+  }
+  // "go to Edit X" when the app edits X in place on the X screen (no separate Edit row).
+  return actionOnHubArrival(nodes, text);
+}
+
+/**
+ * Generic "action + hub" arrival: destination like "Edit Settings" / "Manage Account" while already
+ * on that hub screen with the right surface, and no full-label gateway left to tap.
+ * Uses layout + wording from the path — not app-specific screen names.
+ */
+function actionOnHubArrival(nodes: UiNode[], text: string) {
+  const m = norm(text).match(/^(edit|view|open|show|manage|change|update)\s+(.+)$/);
+  if (!m) return false;
+  const want = norm(text);
+  const verb = m[1];
+  const hub = m[2].trim();
+  if (hub.length < 3) return false;
+  const gateway = nodes.some((n) => {
+    if (!n.clickable || n.editable) return false;
+    const t = norm(labelOf(n));
+    return t === want || t.includes(want) || (t.startsWith(verb) && wordOverlap(labelOf(n), text) >= 1);
+  });
+  if (gateway) return false;
+  const onHub = nodes.some((n) => !n.editable && labelMatches(labelOf(n), hub));
+  if (!onHub) return false;
+  if (/^(edit|change|update|manage)$/.test(verb)) {
+    return nodes.some((n) => n.editable && !n.password);
+  }
+  return true;
 }
 
 function isDestinationTab(n: UiNode, destination: string, maxY: number) {
@@ -221,6 +267,8 @@ function isDestinationTab(n: UiNode, destination: string, maxY: number) {
 
 const DANGEROUS_NAV =
   /log ?out|sign ?out|delete|remove|deactivate|pay|purchase|buy now|place order|uninstall|sign ?up|register/i;
+/** Common form primary actions — never treat as navigation while hunting a screen. */
+const FORM_ACTION_RE = /^(save|update|submit|apply|done)\b/i;
 
 function navKey(n: UiNode) {
   return n.text || n.desc ? `${n.id}|${n.text}|${n.desc}` : `${n.id}|${n.cls}|${n.bounds.join(",")}`;
@@ -245,12 +293,22 @@ function screenFingerprint(nodes: UiNode[]) {
 
 type NavKind = "match" | "tab" | "menu" | "content";
 
+function destWords(destination: string) {
+  return norm(destination)
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
+}
+
 /** Classify a control from layout + label only — no app-specific menu names. */
 function classifyNav(n: UiNode, maxX: number, maxY: number, destination: string): NavKind {
   const label = labelOf(n);
   const overlap = wordOverlap(label, destination);
-  const exact = norm(label) === norm(destination) || norm(label).includes(norm(destination));
-  if (exact || overlap >= 2 || (overlap >= 1 && label.length <= 28)) return "match";
+  const want = norm(destination);
+  const t = norm(label);
+  const exact = t === want || t.includes(want) || (want.includes(t) && t.length >= 4);
+  // Multi-word destinations need a strong match — one shared word is not enough.
+  const words = destWords(destination);
+  if (exact || overlap >= 2 || (overlap >= 1 && words.length <= 1 && label.length <= 28)) return "match";
 
   const h = n.bounds[3] - n.bounds[1];
   const w = n.bounds[2] - n.bounds[0];
@@ -267,14 +325,53 @@ function classifyNav(n: UiNode, maxX: number, maxY: number, destination: string)
   return "content";
 }
 
-type Scored = { n: UiNode; kind: NavKind; score: number; label: string };
+function sameRow(a: UiNode, b: UiNode) {
+  const ay = (a.bounds[1] + a.bounds[3]) / 2;
+  const by = (b.bounds[1] + b.bounds[3]) / 2;
+  return Math.abs(ay - by) < 28;
+}
 
 /**
- * Destination words that usually live under an overflow / account hub (from the user's go-to
- * text — not a fixed app menu list). Biases blind tab search to the rightmost tab first.
+ * Structural form chrome (not a fixed app vocabulary): primary actions, field captions,
+ * and short segmented toggles beside fields — never use these as screen-navigation targets.
  */
+function isFormChrome(n: UiNode, nodes: UiNode[]) {
+  const label = labelOf(n);
+  if (!label) return false;
+  if (FORM_ACTION_RE.test(label)) return true;
+  if (n.editable) return true;
+  const maxY = Math.max(1, ...nodes.map((x) => x.bounds[3]));
+  if (inTabBar(n, maxY)) return false;
+
+  const captionAbove = nodes.some(
+    (e) =>
+      e.editable &&
+      e.bounds[1] >= n.bounds[3] - 4 &&
+      e.bounds[1] - n.bounds[3] < 100 &&
+      Math.abs((e.bounds[0] + e.bounds[2]) / 2 - (n.bounds[0] + n.bounds[2]) / 2) < 120,
+  );
+  if (captionAbove) return true;
+
+  // Short chips in a row near fields (unit toggles, binary choices, etc.).
+  if (n.clickable && label.length <= 3) {
+    const nearField = nodes.some((e) => {
+      if (!e.editable) return false;
+      const gap = Math.min(Math.abs(e.bounds[1] - n.bounds[3]), Math.abs(n.bounds[1] - e.bounds[3]));
+      return gap < 140;
+    });
+    const shortPeers = nodes.some(
+      (o) => o !== n && o.clickable && labelOf(o).length > 0 && labelOf(o).length <= 3 && sameRow(n, o),
+    );
+    if (nearField && shortPeers) return true;
+  }
+  return false;
+}
+
+type Scored = { n: UiNode; kind: NavKind; score: number; label: string };
+
+/** Multi-word go-to targets are usually nested (overflow / More) — bias blind tabs rightmost. */
 function nestedDestination(destination: string) {
-  return /\b(edit|profile|account|settings?|preferences?|password|privacy|personal|my)\b/i.test(destination);
+  return destWords(destination).length >= 2;
 }
 
 /** Analyse once: shortest path toward destination — matches → related menus → tabs (no extra screens). */
@@ -288,6 +385,7 @@ function analyseToward(nodes: UiNode[], tried: Set<string>, destination: string)
     if (n.bounds[2] <= n.bounds[0] || n.bounds[3] <= n.bounds[1]) continue;
     if (tried.has(navKey(n))) continue;
     if (DANGEROUS_NAV.test(`${n.text} ${n.desc} ${n.id}`)) continue;
+    if (isFormChrome(n, nodes)) continue;
     const label = labelOf(n);
     if (FORWARD.test(label)) continue;
     if (!n.clickable && !label) continue;
@@ -329,16 +427,21 @@ function destinationControl(nodes: UiNode[], destination: string, tried: Set<str
   const want = norm(destination);
   const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
   const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
-  const candidates = nodes.filter((n) => !n.editable && !tried.has(navKey(n)) && (n.clickable || !!labelOf(n)));
+  const candidates = nodes.filter(
+    (n) => !n.editable && !tried.has(navKey(n)) && !isFormChrome(n, nodes) && (n.clickable || !!labelOf(n)),
+  );
 
   const exact =
     candidates.find((n) => norm(labelOf(n)) === want) ??
     candidates.find((n) => norm(labelOf(n)).includes(want) && labelOf(n).length <= want.length + 12);
   if (exact) return exact;
 
-  // Partial word (e.g. "Profile" from "Edit Profile") — only on tabs / menu rows, not feed cards.
-  const words = want.split(/\s+/).filter((w) => w.length > 2);
-  for (const w of words) {
+  // Partial hub word from an "action + hub" destination — only on tabs / menu rows, not feed cards.
+  // Skip leading action verbs alone (they match too many buttons); prefer the hub word.
+  const action = /^(edit|view|open|show|manage|change|update)$/;
+  const words = want.split(/\s+/).filter((w) => w.length > 2 && !action.test(w));
+  const prefer = words.length ? words : want.split(/\s+/).filter((w) => w.length > 2);
+  for (const w of prefer) {
     const hit = candidates.find((n) => {
       const kind = classifyNav(n, maxX, maxY, destination);
       if (kind === "content") return false;
@@ -401,11 +504,21 @@ async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true } | { o
     if (direct) {
       tried.add(navKey(direct));
       opened.push(labelOf(direct) || text);
+      const beforeFp = screenFingerprint(nodes);
       await c.device.tap(...center(direct));
       await sleep(2000);
       const after = await stable(c);
-      // Tapping the destination's own tab switches to that screen even if the title isn't repeated in content.
-      if (arrived(after) || isDestinationTab(direct, text, maxY)) return { ok: true };
+      // Tab switch, title on the new screen, or exact-label tap that changed the screen (new form
+      // may not repeat the destination string as a heading — fields after an exact tap count).
+      const want = norm(text);
+      const exactTap = norm(labelOf(direct)) === want || (want.length >= 4 && norm(labelOf(direct)).includes(want));
+      if (
+        arrived(after) ||
+        isDestinationTab(direct, text, maxY) ||
+        (exactTap && (screenFingerprint(after) !== beforeFp || after.some((n) => n.editable && !n.password)))
+      ) {
+        return { ok: true };
+      }
       depth += 1;
       idle = 0;
       continue;
@@ -435,7 +548,17 @@ async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true } | { o
     idle = 0;
 
     const afterNodes = await stable(c);
-    if (arrived(afterNodes) || isDestinationTab(best.n, text, maxY)) return { ok: true };
+    const want = norm(text);
+    const labelN = norm(best.label);
+    // Only treat as arrival on a *strong* label match — not weak single-word "match" kind.
+    const strongLabel = labelN === want || labelN.includes(want) || (want.includes(labelN) && labelN.length >= Math.min(8, want.length));
+    if (
+      arrived(afterNodes) ||
+      isDestinationTab(best.n, text, maxY) ||
+      (strongLabel && (screenFingerprint(afterNodes) !== before || afterNodes.some((n) => n.editable && !n.password)))
+    ) {
+      return { ok: true };
+    }
 
     if (best.kind === "tab" || isDestinationTab(best.n, text, maxY)) {
       depth = 0;
@@ -464,7 +587,11 @@ async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true } | { o
 }
 
 /** Runs QA's path steps from the current screen. Returns the failing step, if any. */
-export async function runPath(c: PathCtx, steps: PathStep[]): Promise<{ ok: true } | { ok: false; step: number; why: string }> {
+export async function runPath(
+  c: PathCtx,
+  steps: PathStep[],
+  opts?: { onAfterStep?: (info: { step: PathStep; index: number; nodes: UiNode[] }) => void | Promise<void> },
+): Promise<{ ok: true } | { ok: false; step: number; why: string }> {
   for (const [i, s] of steps.entries()) {
     const fail = (why: string) => ({ ok: false as const, step: i + 1, why });
     if (s.kind === "login") {
@@ -511,6 +638,7 @@ export async function runPath(c: PathCtx, steps: PathStep[]): Promise<{ ok: true
     } else if (s.kind === "wait") {
       await sleep(s.seconds * 1000);
     }
+    if (opts?.onAfterStep) await opts.onAfterStep({ step: s, index: i, nodes: await stable(c) });
   }
   return { ok: true };
 }

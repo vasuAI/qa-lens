@@ -13,7 +13,12 @@ import { center, label, sleep, type MobileDevice, type UiNode } from "../src/lib
 import { describeStep, EMAIL_HINT, PASSWORD_HINT, type PathStep } from "../src/lib/flow";
 import { runPath } from "./mobile-path";
 
-export type FormScreen = { title: string; route: string[] };
+export type FormScreen = {
+  title: string;
+  route: string[];
+  /** When set, `@path` replays only these steps (e.g. stop at an intermediate form on a longer path). */
+  pathSteps?: PathStep[];
+};
 export type TestResult = {
   id: string;
   screen: string;
@@ -48,9 +53,16 @@ type Ctx = {
   dangerous: RegExp;
   screenTitle: (nodes: UiNode[]) => string;
   note: (line: string) => Promise<void>;
+  /**
+   * When false, reopen the form without wiping app data (keep login). Used for Screen path runs and
+   * when Fresh install is unticked — one continuous run instead of reinstall mid-flow.
+   */
+  resetBetweenTests?: boolean;
 };
 
-const SUBMIT = /^(log ?in|sign ?in|send( code| link| otp)?|get otp|submit|continue|next|register|sign ?up|create account|reset( password)?|verify|save|update|done)$/i;
+// Primary form actions: exact labels, or verb + rest ("Save …", "Update …").
+const SUBMIT =
+  /^(log ?in|sign ?in|send( code| link| otp)?|get otp|submit|continue|next|register|sign ?up|create account|reset( password)?|verify|(save|update|done)\b.*)$/i;
 const WRONG_PASSWORD = "WrongPass9x"; // never a real password: adb input drops symbols anyway
 const BAD_EMAIL = "qa.test";
 // A message like "Saved" after bad input means the input was accepted, not rejected.
@@ -82,9 +94,27 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
   }
 
   async function openOnce(form: FormScreen): Promise<UiNode[] | null> {
-    await ctx.device.resetApp();
-    await ctx.device.launch();
-    await sleep(3000);
+    const wipe = ctx.resetBetweenTests !== false;
+
+    // Already on this form (path one-pass) — test in place, no relaunch / reinstall.
+    {
+      const here = await stable();
+      if (ctx.screenTitle(here) === form.title && here.some((n) => n.editable)) return here;
+    }
+
+    if (wipe) {
+      await ctx.device.resetApp();
+      await ctx.device.launch();
+      await sleep(3000);
+    } else {
+      // Keep the live session: no data wipe, no cold start. Only relaunch if we left the app.
+      const fg = await ctx.device.foreground();
+      if (fg.pkg !== ctx.pkg) {
+        await ctx.device.launch();
+        await sleep(2000);
+      }
+    }
+
     for (const step of form.route) {
       if (step === "@login") {
         if (!(await ctx.login()).ok) return null;
@@ -92,7 +122,8 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
         continue;
       }
       if (step === "@path") {
-        if (!(await runPath({ device: ctx.device, pkg: ctx.pkg, testData: ctx.testData }, ctx.pathSteps)).ok) return null;
+        const steps = form.pathSteps?.length ? form.pathSteps : ctx.pathSteps;
+        if (!(await runPath({ device: ctx.device, pkg: ctx.pkg, testData: ctx.testData }, steps)).ok) return null;
         continue;
       }
       const nodes = await stable();
@@ -103,7 +134,10 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
       await sleep(2000);
     }
     const nodes = await stable();
-    return ctx.screenTitle(nodes) === form.title ? nodes : null;
+    // Title match, or same form fields still present after a soft path replay.
+    if (ctx.screenTitle(nodes) === form.title) return nodes;
+    if (!wipe && nodes.some((n) => n.editable) && form.route.includes("@path")) return nodes;
+    return null;
   }
 
   async function stable(): Promise<UiNode[]> {
@@ -187,16 +221,47 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
 
   for (const form of forms) {
     const routeSteps = [
-      "Install the build and open the app",
-      ...form.route.flatMap((s) => (s === "@login" ? ["Log in with the test account"] : s === "@path" ? ctx.pathSteps.map(describeStep) : [`Tap "${s}"`])),
+      ctx.resetBetweenTests === false ? "Continue in the open app (keep login / data)" : "Install the build and open the app",
+      ...form.route.flatMap((s) => (s === "@login" ? ["Log in with the test account"] : s === "@path" ? (form.pathSteps?.length ? form.pathSteps : ctx.pathSteps).map(describeStep) : [`Tap "${s}"`])),
     ];
     const first = await open(form);
     if (!first) {
+      results.push({
+        id: "reach",
+        screen: form.title,
+        title: "Reach form screen",
+        status: "SKIP",
+        expected: "Open the form again for checks",
+        actual: "Could not reach the screen again (the route or login did not replay)",
+      });
       await ctx.note(`Functional: could not reach "${form.title}" again; skipped`);
       continue;
     }
     const f = fields(first);
-    if (!f.submit || !f.edits.length) continue;
+    if (!f.edits.length) {
+      results.push({
+        id: "fields",
+        screen: form.title,
+        title: "Form fields available",
+        status: "SKIP",
+        expected: "Editable fields on the screen",
+        actual: "Screen opened but no editable fields were exposed to accessibility",
+      });
+      await ctx.note(`Functional: "${form.title}" skipped; no editable fields in the UI tree`);
+      continue;
+    }
+    if (!f.submit) {
+      results.push({
+        id: "submit",
+        screen: form.title,
+        title: "Submit / save control",
+        status: "SKIP",
+        expected: "A Save / Submit / Update button on the form",
+        actual: `Found ${f.edits.length} field(s) but no submit/save button label matched`,
+      });
+      await ctx.note(`Functional: "${form.title}" skipped; ${f.edits.length} field(s) but no Save/Submit button`);
+      continue;
+    }
     const submitLabel = (f.submit.text || f.submit.desc || label(f.submit)).trim();
     const risky = ctx.dangerous.test(submitLabel); // e.g. Register: only the empty-form check
     await ctx.note(`Functional: testing "${form.title}" (${f.edits.length} field(s), button "${submitLabel}")`);

@@ -40,10 +40,16 @@ export async function runMobileAgent(
   runId: string,
   moduleId: string,
   nextIssueCode: () => Promise<(n: number) => string>,
-  opts: { useTestAccount: boolean; freshInstall?: boolean; platform?: "android" | "ios" } = { useTestAccount: true },
+  opts: {
+    useTestAccount: boolean;
+    freshInstall?: boolean;
+    runFunctionalTests?: boolean;
+    platform?: "android" | "ios";
+  } = { useTestAccount: true },
 ) {
   const ios = opts.platform === "ios";
   const freshInstall = opts.freshInstall === true;
+  const doFunctional = opts.runFunctionalTests !== false;
   const log: string[] = [];
   const steps: Step[] = [];
   const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
@@ -125,13 +131,38 @@ export async function runMobileAgent(
     let reachedByPath = false;
     /** When QA set a Screen path, follow it strictly — do not wander the app if it fails. */
     let pathBlocked = false;
+    const forms = new Map<string, FormScreen>();
+    /** Collect form screens along the whole path (intermediate steps too), not only the final go-to. */
+    const rememberPathForm = (title: string, stepsToHere: typeof pathSteps, nodes: { editable: boolean; password?: boolean }[]) => {
+      if (!nodes.some((n) => n.editable)) return;
+      // Skip pure login walls — path login is handled separately.
+      const onlyPassword = nodes.filter((n) => n.editable).every((n) => n.password);
+      if (onlyPassword) return;
+      if (forms.has(title)) return;
+      forms.set(title, { title, route: ["@path"], pathSteps: stepsToHere });
+      void note(`Form found on path: "${title}" (${stepsToHere.length} step(s))`);
+    };
     const followPath = async () => {
       if (!pathSteps.length) return false;
-      const r = await runPath(pctx, pathSteps);
+      const r = await runPath(pctx, pathSteps, {
+        onAfterStep: async ({ index, nodes }) => {
+          rememberPathForm(screenTitle(nodes), pathSteps.slice(0, index + 1), nodes);
+        },
+      });
       if (!r.ok) {
         await note(
           `Path step ${r.step} (${describeStep(pathSteps[r.step - 1])}) failed: ${r.why}. Screen path was set — not exploring the rest of the app.`,
         );
+        // Still harvest forms on the screen we stopped on (path miss should not hide a visible form).
+        try {
+          const nodes = (await device.nodes()).filter((n) => n.pkg === pkg);
+          const title = screenTitle(nodes);
+          const prior = pathSteps.slice(0, Math.max(0, r.step - 1));
+          const replay = prior.length > 0 ? prior : ([{ kind: "reach" as const, text: title }] as typeof pathSteps);
+          rememberPathForm(title, replay, nodes);
+        } catch {
+          /* ignore */
+        }
         return false;
       }
       return true;
@@ -170,7 +201,6 @@ export async function runMobileAgent(
         pathSoFar.push(...pathSteps.map(describeStep));
       }
     };
-    const forms = new Map<string, FormScreen>();
     // Untried elements left on each screen when it was last seen: if exploring gets stuck (e.g. after
     // logging in there is no way back), the app is restarted fresh to try them.
     const untried = new Map<string, number>();
@@ -399,8 +429,14 @@ export async function runMobileAgent(
         const left = [...untried.entries()].filter(([t, k]) => k > 0 && t !== title);
         if (left.length && restarts < 3) {
           restarts += 1;
-          await note(`Stuck on "${title}"; restarting the app fresh to try ${left.map(([t]) => `"${t}"`).join(", ")} again`);
-          await device.resetApp();
+          // Path / keep-login runs: never wipe mid-run — only cold-open the same install.
+          const wipe = freshInstall && !pathSteps.length;
+          await note(
+            wipe
+              ? `Stuck on "${title}"; restarting the app fresh to try ${left.map(([t]) => `"${t}"`).join(", ")} again`
+              : `Stuck on "${title}"; reopening the app (keeping data) to try ${left.map(([t]) => `"${t}"`).join(", ")} again`,
+          );
+          if (wipe) await device.resetApp();
           await device.launch();
           await sleep(SETTLE_MS);
           await restartAt();
@@ -413,12 +449,23 @@ export async function runMobileAgent(
     }
 
     // ----- functional tests on the forms found -----
-    // Screen path runs are one-pass: reach → capture → done. Replaying forms resets the app and
-    // re-runs the whole path; skip that when QA set a path so the flow does not close and reopen.
-    if (pathSteps.length) {
-      await note("Screen path set — skipping form retests (avoids closing the app and replaying the path)");
+    // Path runs: forms collected along the path. No data wipe between scenarios — keeps login
+    // (same as Fresh install unticked). Free explore + fresh install still wipes.
+    if (!doFunctional) {
+      await note("Functional testing skipped (unticked on Run)");
     } else {
       const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
+      if (!formList.length) {
+        await note(
+          pathSteps.length
+            ? `Functional testing: no input fields on screens along the path (ended on "${target?.title || "destination"}")`
+            : "Functional testing: no forms reached while exploring",
+        );
+      }
+      const keepSession = pathSteps.length > 0 || !freshInstall;
+      if (formList.length && keepSession) {
+        await note("Functional testing: keeping app data / login (no mid-run reinstall)");
+      }
       const results = await runFunctionalTests(formList, {
         pathSteps,
         login: () => loginHere(pctx),
@@ -430,6 +477,7 @@ export async function runMobileAgent(
         dangerous: DANGEROUS,
         screenTitle,
         note: (l) => note(l),
+        resetBetweenTests: !keepSession,
       });
       for (const f of results.findings) found.push(f);
       const passed = results.results.filter((r) => r.status === "PASS").length;

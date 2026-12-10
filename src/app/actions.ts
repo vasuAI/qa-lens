@@ -150,6 +150,7 @@ export async function startMobileRun(fd: FormData) {
     useTestAccount: fd.get("useTestAccount") === "on",
     compareFigma: fd.get("compareFigma") === "on",
     freshInstall: fd.get("freshInstall") === "on",
+    runFunctionalTests: fd.get("runFunctionalTests") === "on",
   });
   redirect(`/modules/${moduleId}?tab=run`);
 }
@@ -164,6 +165,7 @@ export async function startIosRun(fd: FormData) {
     useTestAccount: fd.get("useTestAccount") === "on",
     compareFigma: fd.get("compareFigma") === "on",
     freshInstall: fd.get("freshInstall") === "on",
+    runFunctionalTests: fd.get("runFunctionalTests") === "on",
   });
   redirect(`/modules/${moduleId}?tab=run`);
 }

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { importStoryFiles, readJiraStory, saveInputs, sendToJira, type JiraState, type SaveState, type UploadedStory } from "@/app/actions";
 import { presentStory } from "@/lib/story-text";
 import { rememberedFileNames, rememberedStories, rememberFileNames, rememberStories } from "@/app/story-memory";
+import { rememberedRunOpt, rememberRunOpt } from "@/app/run-opt-memory";
 import { ScreenPathField } from "./screen-path";
 
 /** Re-renders the page every few seconds while a background job is running. */
@@ -16,6 +17,45 @@ export function AutoRefresh({ active, everyMs = 2000 }: { active: boolean; every
     return () => clearInterval(t);
   }, [active, everyMs, router]);
   return null;
+}
+
+/** Run options that stay put across module tabs until a hard reload. */
+export function RunCheck({
+  moduleId,
+  agent,
+  name,
+  label,
+  defaultOn,
+  disabled = false,
+  title = "",
+}: {
+  moduleId: string;
+  agent: "web" | "mobile" | "ios";
+  name: string;
+  label: string;
+  defaultOn: boolean;
+  disabled?: boolean;
+  title?: string;
+}) {
+  const [on, setOn] = useState(() => rememberedRunOpt(moduleId, agent, name) ?? defaultOn);
+
+  return (
+    <label className="flex items-center gap-2 text-[12.5px] text-ink-2" title={title}>
+      <input
+        type="checkbox"
+        name={name}
+        checked={disabled ? defaultOn : on}
+        disabled={disabled}
+        className="size-3.5 accent-[var(--accent)]"
+        onChange={(e) => {
+          const v = e.target.checked;
+          rememberRunOpt(moduleId, agent, name, v);
+          setOn(v);
+        }}
+      />
+      {label}
+    </label>
+  );
 }
 
 type Inputs = {
