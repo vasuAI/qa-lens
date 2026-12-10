@@ -3,13 +3,13 @@
  *
  * 1. Story keywords (always): words from the story and acceptance criteria. Explorers try matching
  *    buttons and links first, and the first screen that shows them is treated as the target screen.
- * 2. Optional path (Inputs > Advanced): steps written by QA, one per line, for screens the keywords
- *    cannot find. Same syntax for web and mobile:
+ * 2. Optional path (Inputs → Screen path). Prefer naming the destination — you do not need every
+ *    intermediate tap (tutorials, Next, Get Started are advanced automatically):
+ *      go to "Edit Profile"          find/navigate to that screen (best when the exact taps are unknown)
  *      login                         log in with the test account from Test data
  *      open /cart                    web: URL or path; mobile: deep link (myapp://cart)
  *      tap "Shop"                    or: click "Shop"
- *      tap? "English"                optional: tapped when it is on screen, skipped when not (one path for
- *                                    builds that differ, e.g. a language or onboarding screen only on iOS)
+ *      tap? "English"                optional: tapped when it is on screen, skipped when not
  *      type "shirt" into "Search"
  *      back
  *      wait 2
@@ -19,6 +19,7 @@
 export type PathStep =
   | { kind: "login" }
   | { kind: "open"; target: string }
+  | { kind: "reach"; text: string }
   | { kind: "tap"; text: string; optional?: boolean }
   | { kind: "type"; value: string; field: string }
   | { kind: "back" }
@@ -26,23 +27,43 @@ export type PathStep =
 
 const unquote = (s: string) => s.trim().replace(/^["'“”‘’](.*)["'“”‘’]$/, "$1").trim();
 
+/** URL, site path, or app deep link — as opposed to a screen name like "Edit Profile". */
+function looksLikeLink(target: string) {
+  return /^(https?:\/\/|\/|[a-z][a-z0-9+.-]*:\/\/)/i.test(target);
+}
+
 export function parsePath(text: string): { steps: PathStep[]; errors: string[] } {
   const steps: PathStep[] = [];
   const errors: string[] = [];
   const lines = text
+    .replace(/\r/g, "")
     .split(/\n|→|->/)
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith("#"));
   for (const line of lines) {
     let m: RegExpMatchArray | null;
     if (/^(log ?in|sign ?in)$/i.test(line)) steps.push({ kind: "login" });
-    else if ((m = line.match(/^(?:open|go to|goto|visit)\s+(.+)$/i))) steps.push({ kind: "open", target: unquote(m[1]) });
-    else if ((m = line.match(/^type\s+(.+?)\s+(?:into|in)\s+(.+)$/i))) steps.push({ kind: "type", value: unquote(m[1]), field: unquote(m[2]) });
-    else if ((m = line.match(/^(?:tap|click|press|select|choose)(\?)?\s+(?:on\s+)?(.+?)(\s+if (?:shown|there|present|visible))?$/i)))
-      steps.push({ kind: "tap", text: unquote(m[2]), ...(m[1] || m[3] ? { optional: true } : {}) });
-    else if (/^(back|go back)$/i.test(line)) steps.push({ kind: "back" });
+    else if ((m = line.match(/^(?:open|visit)\s+(.+)$/i))) {
+      const target = unquote(m[1]);
+      if (!target) errors.push(`Open needs a URL or deep link: "${line}"`);
+      else steps.push({ kind: "open", target });
+    } else if ((m = line.match(/^(?:go to|goto|reach|screen)\s+(.+)$/i))) {
+      const target = unquote(m[1]);
+      if (!target) errors.push(`Go to needs a screen name (or a URL): "${line}"`);
+      else if (looksLikeLink(target)) steps.push({ kind: "open", target });
+      else steps.push({ kind: "reach", text: target });
+    } else if ((m = line.match(/^type\s+(.+?)\s+(?:into|in)\s+(.+)$/i))) {
+      const value = unquote(m[1]);
+      const field = unquote(m[2]);
+      if (!value || !field) errors.push(`Type needs a value and a field: "${line}"`);
+      else steps.push({ kind: "type", value, field });
+    } else if ((m = line.match(/^(?:tap|click|press|select|choose)(\?)?\s+(?:on\s+)?(.+?)(\s+if (?:shown|there|present|visible))?$/i))) {
+      const textLabel = unquote(m[2]);
+      if (!textLabel) errors.push(`Tap needs a label: "${line}"`);
+      else steps.push({ kind: "tap", text: textLabel, ...(m[1] || m[3] ? { optional: true } : {}) });
+    } else if (/^(back|go back)$/i.test(line)) steps.push({ kind: "back" });
     else if ((m = line.match(/^wait\s+(\d+(?:\.\d+)?)\s*s?/i))) steps.push({ kind: "wait", seconds: Math.min(30, Number(m[1])) });
-    else errors.push(`Could not read: "${line}". Use login, open …, tap "…", tap? "…", type "…" into "…", back or wait N.`);
+    else errors.push(`Could not read: "${line}". Use go to "…", login, open …, tap "…", tap? "…", type "…" into "…", back or wait N.`);
   }
   return { steps, errors };
 }
@@ -52,13 +73,53 @@ export const describeStep = (s: PathStep) =>
     ? "Log in with the test account"
     : s.kind === "open"
       ? `Open ${s.target}`
-      : s.kind === "tap"
-        ? `Tap "${s.text}"${s.optional ? " if shown" : ""}`
-        : s.kind === "type"
-          ? `Type "${/pass|pin|otp/i.test(s.field) ? "•••••" : s.value}" into "${s.field}"`
-          : s.kind === "back"
-            ? "Go back"
-            : `Wait ${s.seconds} s`;
+      : s.kind === "reach"
+        ? `Go to "${s.text}"`
+        : s.kind === "tap"
+          ? `Tap "${s.text}"${s.optional ? " if shown" : ""}`
+          : s.kind === "type"
+            ? `Type "${/pass|pin|otp/i.test(s.field) ? "•••••" : s.value}" into "${s.field}"`
+            : s.kind === "back"
+              ? "Go back"
+              : `Wait ${s.seconds} s`;
+
+/** One PathStep back to the line syntax agents parse. */
+export function formatPathStep(s: PathStep): string {
+  switch (s.kind) {
+    case "login":
+      return "login";
+    case "open":
+      return `open ${s.target}`;
+    case "reach":
+      return `go to "${s.text}"`;
+    case "tap":
+      return `${s.optional ? "tap?" : "tap"} "${s.text}"`;
+    case "type":
+      return `type "${s.value}" into "${s.field}"`;
+    case "back":
+      return "back";
+    case "wait":
+      return `wait ${s.seconds}`;
+  }
+}
+
+export const serializePath = (steps: PathStep[]) => steps.map(formatPathStep).join("\n");
+
+/** True when Test data has both an email address and a `password:` line (needed for path `login`). */
+export function hasLoginCredentials(testData: string) {
+  return /([\w.+-]+@[\w-]+\.[\w.]+)/.test(testData) && /password\s*[:=]\s*\S+/i.test(testData);
+}
+
+/** Resolve an `open` target against the web start URL (relative paths) or return absolute/deep links as-is. */
+export function resolveOpenTarget(target: string, baseUrl: string): string | null {
+  const t = target.trim();
+  if (!t) return null;
+  try {
+    return new URL(t, baseUrl.trim() || undefined).href;
+  } catch {
+    return t;
+  }
+}
 
 const STOP = new Set(
   (

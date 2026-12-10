@@ -6,7 +6,7 @@ import type { CaseStatus, IssueStatus, Severity } from "@prisma/client";
 import { db } from "@/lib/db";
 import { enqueue, QUEUES } from "@/lib/queue";
 import { parseSpec } from "@/lib/openapi";
-import { parsePath } from "@/lib/flow";
+import { hasLoginCredentials, parsePath } from "@/lib/flow";
 import { rm } from "node:fs/promises";
 import { apkPath, runDir } from "@/lib/storage";
 import { iosAppDir } from "@/lib/ios";
@@ -57,8 +57,18 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
   try {
     if (webUrl && !/^https?:\/\//.test(webUrl)) return { ok: false, message: "Web app URL should start with http:// or https://" };
     if (webUrl) new URL(webUrl);
-    const pathErrors = parsePath(targetPath).errors;
-    if (pathErrors.length) return { ok: false, message: pathErrors[0] };
+    const parsedPath = parsePath(targetPath);
+    if (parsedPath.errors.length) return { ok: false, message: parsedPath.errors[0] };
+    const testData = str(fd, "testData");
+    const needsAccount =
+      parsedPath.steps.some((s) => s.kind === "login") || parsedPath.steps.some((s) => s.kind === "reach");
+    if (needsAccount && !hasLoginCredentials(testData)) {
+      return {
+        ok: false,
+        message:
+          'Screen path needs a test account (login or go to a screen). Add email: and password: under Story & test data, then Save.',
+      };
+    }
     const endpoints = parseSpec(apiSpec);
     if (apiBaseUrl) new URL(apiBaseUrl);
     if (figmaUrl && !/^https:\/\/(www\.)?figma\.com\/(design|file|proto)\//.test(figmaUrl)) {
@@ -70,7 +80,7 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
         storyKey: str(fd, "storyKey") || null,
         story: str(fd, "story"),
         acceptanceCriteria: str(fd, "acceptanceCriteria"),
-        testData: str(fd, "testData"),
+        testData,
         apiSpec,
         apiBaseUrl,
         apiAuthHeader: str(fd, "apiAuthHeader"),
@@ -134,7 +144,13 @@ export async function startMobileRun(fd: FormData) {
   await requireUser("QA");
   const moduleId = str(fd, "moduleId");
   const run = await db.run.create({ data: { moduleId, agent: "Mobile" } });
-  await enqueue(QUEUES.runMobileAgent, { runId: run.id, moduleId, useTestAccount: fd.get("useTestAccount") === "on", compareFigma: fd.get("compareFigma") === "on" });
+  await enqueue(QUEUES.runMobileAgent, {
+    runId: run.id,
+    moduleId,
+    useTestAccount: fd.get("useTestAccount") === "on",
+    compareFigma: fd.get("compareFigma") === "on",
+    freshInstall: fd.get("freshInstall") === "on",
+  });
   redirect(`/modules/${moduleId}?tab=run`);
 }
 
@@ -142,7 +158,13 @@ export async function startIosRun(fd: FormData) {
   await requireUser("QA");
   const moduleId = str(fd, "moduleId");
   const run = await db.run.create({ data: { moduleId, agent: "iOS" } });
-  await enqueue(QUEUES.runIosAgent, { runId: run.id, moduleId, useTestAccount: fd.get("useTestAccount") === "on", compareFigma: fd.get("compareFigma") === "on" });
+  await enqueue(QUEUES.runIosAgent, {
+    runId: run.id,
+    moduleId,
+    useTestAccount: fd.get("useTestAccount") === "on",
+    compareFigma: fd.get("compareFigma") === "on",
+    freshInstall: fd.get("freshInstall") === "on",
+  });
   redirect(`/modules/${moduleId}?tab=run`);
 }
 

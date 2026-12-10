@@ -219,6 +219,8 @@ async function main() {
     for (const { data } of jobs) {
       await runMobileAgent(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), {
         useTestAccount: data.useTestAccount ?? true,
+        // Wipe when Run tab "Fresh install" is checked (default on in the UI).
+        freshInstall: data.freshInstall === true,
       });
       if (await shouldCompare(data)) {
         const run = await db.run.create({ data: { moduleId: data.moduleId, agent: "Design" } });
@@ -231,6 +233,7 @@ async function main() {
     for (const { data } of jobs) {
       await runMobileAgent(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), {
         useTestAccount: data.useTestAccount ?? true,
+        freshInstall: data.freshInstall === true,
         platform: "ios",
       });
       if (await shouldCompare(data)) {
