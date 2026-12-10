@@ -18,6 +18,8 @@
     "@anthropic-ai/sdk": "^1.10.0",
     "@prisma/client": "^6.19.3",
     "appium-webdriveragent": "^9.15.3",
+    "fast-xml-parser": "^5.12.1",
+    "mammoth": "^1.13.1",
     "next": "16.4.6",
     "pg-boss": "^12.38.2",
     "pixelmatch": "^7.2.0",
@@ -25,6 +27,8 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "sharp": "^0.34.5",
+    "word-extractor": "^1.0.4",
+    "xlsx": "^0.18.5",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
