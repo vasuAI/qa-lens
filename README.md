@@ -42,8 +42,16 @@ features (push, camera) don't work in the simulator. A simulator build also work
 
 The web and mobile agents read the story and acceptance criteria: buttons and links with those words are tried first,
 and the screen that shows most of them is the module's target screen. Forms found after logging in are tested too (the
-agent logs in again before each test). For a screen the agent cannot find, add the steps under **Inputs → Advanced
-(optional)**, e.g. `login`, `tap "Profile"`, `tap "Edit address"` (`open /cart` or a deep link also works).
+agent logs in again before each test).
+
+**Screen path** (Inputs → Screen path) is optional and project-agnostic:
+
+1. **Best:** `go to "Edit Profile"` — name the destination. Agents find that screen and auto-skip tutorials
+   (Next, Get Started, Skip…). You do not need every intermediate tap.
+2. Add `login` when the screen is behind sign-in (`email:` / `password:` in Test data).
+3. Exact `tap "…"` / `tap? "…"` only when you must force a control; empty path = explore from the story.
+4. Prefer `open /…` or a deep link on web when you know the URL. When a path is set, agents follow it and stay
+   (no free wander of the rest of the app).
 
 ## Jira
 

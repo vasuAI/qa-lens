@@ -12,7 +12,7 @@ import { apkPath, runDir, runFileUrl } from "../src/lib/storage";
 import { aiMode, reviewScreen } from "../src/lib/ai";
 import { runFunctionalTests, type FormScreen } from "./functional";
 import { loginHere, runPath } from "./mobile-path";
-import { describeStep, EMAIL_HINT, keywordHits, parsePath, PASSWORD_HINT, storyKeywords } from "../src/lib/flow";
+import { describeStep, EMAIL_HINT, hasLoginCredentials, keywordHits, parsePath, PASSWORD_HINT, storyKeywords } from "../src/lib/flow";
 
 const MAX_STEPS = Number(process.env.MOBILE_MAX_STEPS) || 50;
 const SETTLE_MS = 2000;
@@ -40,9 +40,10 @@ export async function runMobileAgent(
   runId: string,
   moduleId: string,
   nextIssueCode: () => Promise<(n: number) => string>,
-  opts: { useTestAccount: boolean; platform?: "android" | "ios" } = { useTestAccount: true },
+  opts: { useTestAccount: boolean; freshInstall?: boolean; platform?: "android" | "ios" } = { useTestAccount: true },
 ) {
   const ios = opts.platform === "ios";
+  const freshInstall = opts.freshInstall === true;
   const log: string[] = [];
   const steps: Step[] = [];
   const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
@@ -51,14 +52,26 @@ export async function runMobileAgent(
   };
 
   try {
-    await note(`Started (AI mode: ${aiMode()}, ${opts.useTestAccount ? "logging in with the test account" : "without logging in"})`, {
-      status: "RUNNING",
-      startedAt: new Date(),
-      total: MAX_STEPS,
-    });
+    await note(
+      `Started (AI mode: ${aiMode()}, ${opts.useTestAccount ? "logging in with the test account" : "without logging in"}, ${freshInstall ? "fresh install" : "reuse app state"})`,
+      {
+        status: "RUNNING",
+        startedAt: new Date(),
+        total: MAX_STEPS,
+      },
+    );
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
     const dir = runDir(runId);
     await mkdir(dir, { recursive: true });
+
+    // Fail fast: login / go-to screens behind auth need Test data or the run stops on Welcome.
+    const pathCheck = parsePath(mod.targetPath);
+    const pathNeedsAccount = pathCheck.steps.some((s) => s.kind === "login" || s.kind === "reach");
+    if (opts.useTestAccount && pathNeedsAccount && !hasLoginCredentials(mod.testData)) {
+      throw new Error(
+        "Screen path needs a test account. Open Inputs → Story & test data, add email: and password: lines, Save, then re-run.",
+      );
+    }
 
     let device: MobileDevice;
     let pkg: string;
@@ -80,15 +93,21 @@ export async function runMobileAgent(
     const deviceName = await device.describe();
     await note(`Device: ${deviceName}`);
 
-    await note(`Installing ${buildName}`);
     await device.prepare();
+    await note(freshInstall ? `Installing ${buildName} (fresh — clears login / app data)` : `Updating ${buildName} (keeping app data / login if present)`);
     await device.install();
-    await device.resetApp(); // fresh state, as after a new install
+    if (freshInstall) {
+      await device.resetApp(); // wipe data — same as a clean install
+    } else {
+      await note("Skipped data reset — continuing from existing app state (e.g. already on Home logged in)");
+    }
     await device.clearLogs();
     const density = await device.density();
 
     const found: Found[] = [];
-    const pathSoFar: string[] = ["Install the build and open the app (fresh install)"];
+    const pathSoFar: string[] = [
+      freshInstall ? "Install the build and open the app (fresh install)" : "Open the app (reuse install / keep login)",
+    ];
 
     // ----- launch & cold start -----
     const startMs = await device.launch();
@@ -104,20 +123,28 @@ export async function runMobileAgent(
     let baseRoute: string[] = []; // replayed after every fresh start
     let target: { title: string; from: string; hits: number } | null = null;
     let reachedByPath = false;
+    /** When QA set a Screen path, follow it strictly — do not wander the app if it fails. */
+    let pathBlocked = false;
     const followPath = async () => {
       if (!pathSteps.length) return false;
       const r = await runPath(pctx, pathSteps);
       if (!r.ok) {
-        await note(`Path step ${r.step} (${describeStep(pathSteps[r.step - 1])}) failed: ${r.why}. Exploring from here instead.`);
+        await note(
+          `Path step ${r.step} (${describeStep(pathSteps[r.step - 1])}) failed: ${r.why}. Screen path was set — not exploring the rest of the app.`,
+        );
         return false;
       }
       return true;
     };
-    if (await followPath()) {
-      baseRoute = ["@path"];
-      reachedByPath = true;
-      pathSoFar.push(...pathSteps.map(describeStep));
-      await note(`Followed the path (${pathSteps.length} steps)`);
+    if (pathSteps.length) {
+      if (await followPath()) {
+        baseRoute = ["@path"];
+        reachedByPath = true;
+        pathSoFar.push(...pathSteps.map(describeStep));
+        await note(`Followed the path (${pathSteps.length} steps) — staying on this screen (no free explore)`);
+      } else {
+        pathBlocked = true;
+      }
     }
 
     // ----- exploration -----
@@ -270,8 +297,47 @@ export async function runMobileAgent(
           for (const f of findings) found.push({ ...f, stepFile: file, path: [...pathSoFar] });
           if (findings.length) await note(`AI review of "${title}": ${findings.length} possible issue(s)`);
         } catch (err) {
-          await note(`AI review skipped: ${(err as Error).message}`);
+          const msg = (err as Error).message || "";
+          await note(
+            /credit balance|too low|billing/i.test(msg)
+              ? "AI review skipped: Anthropic API credits are empty. Add credits, or set AI_MODE=mock in .env."
+              : `AI review skipped: ${msg}`,
+          );
         }
+      }
+
+      // Screen path set: capture the destination (or failure spot) once, then stop — no free wander.
+      if (reachedByPath || pathBlocked) {
+        const action = reachedByPath
+          ? "Arrived via screen path (staying here)"
+          : "Screen path failed (stopped here — fix path / Test data and re-run)";
+        steps.push({
+          n,
+          file,
+          action,
+          activity: fg.activity,
+          screen: title,
+          texts: nodes.filter((x) => x.text.trim()).map((x) => ({ t: x.text.trim(), b: x.bounds, ...(x.editable ? { edit: true } : {}) })),
+          width: Math.max(...all.map((x) => x.bounds[2]), 0),
+          density,
+        });
+        pathSoFar.push(action);
+        lastAction = action;
+        await note(`${String(n).padStart(2, "0")}  ${isNew ? "new screen" : "screen"} "${title}" → ${action}`, { completed: n });
+        if (pathBlocked) {
+          found.push({
+            title: "Screen path could not be followed",
+            severity: "CRITICAL",
+            category: "Functional",
+            expected: "The agent reaches the screen using the steps in Inputs → Screen path",
+            actual: log.filter((l) => /Path step .* failed/.test(l)).at(-1)?.replace(/^\d{2}:\d{2}:\d{2}\s+/, "") || "A path step failed",
+            confidence: 95,
+            reasoning: "A Screen path was set for this module, so the agent did not explore other screens after the failure.",
+            stepFile: file,
+            path: [...pathSoFar],
+          });
+        }
+        break;
       }
 
       // Choose the next action
@@ -347,26 +413,31 @@ export async function runMobileAgent(
     }
 
     // ----- functional tests on the forms found -----
-    // The module's own screen first, so its tests run even if a later one fails.
-    const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
-    const results = await runFunctionalTests(formList, {
-      pathSteps,
-      login: () => loginHere(pctx),
-      device,
-      pkg,
-      dir,
-      testData: mod.testData,
-      useTestAccount: opts.useTestAccount,
-      dangerous: DANGEROUS,
-      screenTitle,
-      note: (l) => note(l),
-    });
-    for (const f of results.findings) found.push(f);
-    const passed = results.results.filter((r) => r.status === "PASS").length;
-    const failed = results.results.filter((r) => r.status === "FAIL").length;
-    await note(`Functional tests: ${passed} passed, ${failed} failed, ${results.results.length - passed - failed} skipped`, {
-      results: results.results,
-    });
+    // Screen path runs are one-pass: reach → capture → done. Replaying forms resets the app and
+    // re-runs the whole path; skip that when QA set a path so the flow does not close and reopen.
+    if (pathSteps.length) {
+      await note("Screen path set — skipping form retests (avoids closing the app and replaying the path)");
+    } else {
+      const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
+      const results = await runFunctionalTests(formList, {
+        pathSteps,
+        login: () => loginHere(pctx),
+        device,
+        pkg,
+        dir,
+        testData: mod.testData,
+        useTestAccount: opts.useTestAccount,
+        dangerous: DANGEROUS,
+        screenTitle,
+        note: (l) => note(l),
+      });
+      for (const f of results.findings) found.push(f);
+      const passed = results.results.filter((r) => r.status === "PASS").length;
+      const failed = results.results.filter((r) => r.status === "FAIL").length;
+      await note(`Functional tests: ${passed} passed, ${failed} failed, ${results.results.length - passed - failed} skipped`, {
+        results: results.results,
+      });
+    }
 
     // ----- errors written to the log while exploring -----
     const errors = jsErrors(await device.errorLog().catch(() => ""));

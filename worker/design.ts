@@ -66,6 +66,11 @@ export async function runDesignCompare(
       throw new Error(`Run the ${source === "iOS" ? "iOS" : "Android"} agent first, so there are app screens to compare with the design.`);
     }
     await note(`Using ${appSteps.length} screenshots from the mobile run of ${mobileRun.createdAt.toLocaleString("en-IN")}`);
+    if (appSteps.length <= 1) {
+      await note(
+        "Only one app screen was captured — the mobile/iOS run likely stopped early (often missing Test data for login, or a Screen path failure). Fix Inputs and re-run the iOS/Android agent first for a fuller compare.",
+      );
+    }
 
     await note("Reading the Figma file");
     const { fileKey, frames, cached } = await cachedFrames(mod.figmaUrl);
@@ -268,7 +273,12 @@ export async function runDesignCompare(
           const ai = await compareWithDesign(await readFile(path.join(dir, p.figmaFile!)), appPng, { screen: p.step.screen, frame: p.frame.name });
           for (const f of ai) found.push({ ...f, pair: p });
         } catch (err) {
-          await note(`AI compare skipped: ${(err as Error).message}`);
+          const msg = (err as Error).message || "";
+          await note(
+            /credit balance|too low|billing/i.test(msg)
+              ? "AI compare skipped: Anthropic API credits are empty. Pixel/UI compare still ran. Add credits, or set AI_MODE=mock in .env."
+              : `AI compare skipped: ${msg}`,
+          );
         }
       }
 

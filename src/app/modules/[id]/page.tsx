@@ -367,6 +367,13 @@ function RunPanel({
             <p className="mt-0.5 text-[12.5px] text-muted">{apk || <>Upload an APK in {inputs} first.</>}</p>
           </div>
           {check("useTestAccount", "Log in with the test account", true)}
+          {check(
+            "freshInstall",
+            "Fresh install (clear login / app data)",
+            true,
+            false,
+            "On by default for a clean start. Untick to keep the current login and continue from Home on re-runs.",
+          )}
           {figmaCheck("screens")}
           <button className="btn" disabled={!apk || busy(...BUSY.Mobile)}>
             {busy(...BUSY.Mobile) ? "Running…" : "Run Android agent"}
@@ -381,6 +388,13 @@ function RunPanel({
             <p className="mt-0.5 text-[12.5px] text-muted">{ios || <>Upload the .ipa or a simulator build in {inputs} first.</>}</p>
           </div>
           {check("useTestAccount", "Log in with the test account", true)}
+          {check(
+            "freshInstall",
+            "Fresh install (clear login / app data)",
+            true,
+            false,
+            "On by default for a clean start. Untick to keep the current login and continue from Home on re-runs.",
+          )}
           {figmaCheck("screens")}
           <button className="btn" disabled={!ios || busy(...BUSY.iOS)}>
             {busy(...BUSY.iOS) ? "Running…" : "Run iOS agent"}

@@ -12,7 +12,14 @@ export const QUEUES = {
 
 export type GenerateCasesJob = { jobId: string; moduleId: string };
 export type RunApiAgentJob = { runId: string; moduleId: string };
-export type RunMobileAgentJob = { runId: string; moduleId: string; useTestAccount?: boolean; compareFigma?: boolean };
+export type RunMobileAgentJob = {
+  runId: string;
+  moduleId: string;
+  useTestAccount?: boolean;
+  compareFigma?: boolean;
+  /** When true, wipe app data / login before the run. Run UI defaults this on; untick to keep login. */
+  freshInstall?: boolean;
+};
 export type RunDesignCompareJob = { runId: string; moduleId: string; source?: "Mobile" | "iOS" };
 export type RunWebAgentJob = { runId: string; moduleId: string; useTestAccount?: boolean; compareFigma?: boolean };
 

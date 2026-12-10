@@ -415,7 +415,20 @@ export async function runWebAgent(
       await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
       return !(await page.locator("input[type=password]").count());
     };
-    /** Follows QA's path (Inputs > Advanced). Returns the failing step, if any. */
+    /** Clicks Next / Get Started / Skip when the named control is not on the page yet. */
+    const clickForward = async () => {
+      for (const label of ["Get Started", "Next", "Skip", "Continue", "Close", "OK", "Got it"]) {
+        const b = page.getByRole("button", { name: new RegExp(`^${label}$`, "i") }).or(page.getByRole("link", { name: new RegExp(`^${label}$`, "i") })).first();
+        if (await b.waitFor({ state: "visible", timeout: 600 }).then(() => true, () => false)) {
+          await b.click({ timeout: 5000 }).catch(() => {});
+          await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+          return true;
+        }
+      }
+      return false;
+    };
+
+    /** Follows QA's Screen path. Returns the failing step, if any. */
     const followPath = async (steps: PathStep[]): Promise<string | null> => {
       for (const [i, s] of steps.entries()) {
         const fail = (why: string) => `Path step ${i + 1} (${describeStep(s)}) failed: ${why}`;
@@ -424,6 +437,19 @@ export async function runWebAgent(
             if (!(await signIn())) return fail(loginForm ? "the test account could not log in" : "no login form was found on the site");
           } else if (s.kind === "open") {
             await page.goto(new URL(s.target, start).href, { waitUntil: "load", timeout: 30_000 });
+          } else if (s.kind === "reach") {
+            const name = new RegExp(s.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+            let ok = false;
+            for (let k = 0; k < 12 && !ok; k++) {
+              const target = page.getByRole("link", { name }).or(page.getByRole("button", { name })).or(page.getByText(s.text, { exact: false })).first();
+              if (await target.waitFor({ state: "visible", timeout: 1500 }).then(() => true, () => false)) {
+                await target.click({ timeout: 8000 }).catch(() => {});
+                ok = true;
+                break;
+              }
+              if (!(await clickForward())) break;
+            }
+            if (!ok) return fail(`could not reach "${s.text}"`);
           } else if (s.kind === "tap") {
             const name = new RegExp(s.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
             const target = page
@@ -433,12 +459,17 @@ export async function runWebAgent(
               .first();
             // An optional step is skipped when the page does not show it.
             if (s.optional && !(await target.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false))) continue;
+            if (!(await target.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false))) {
+              for (let k = 0; k < 4 && !(await target.waitFor({ state: "visible", timeout: 800 }).then(() => true, () => false)); k++) {
+                if (!(await clickForward())) break;
+              }
+            }
             await target.click({ timeout: 8000 });
           } else if (s.kind === "type") {
             await page.getByLabel(s.field).or(page.getByPlaceholder(s.field)).first().fill(s.value, { timeout: 8000 });
           } else if (s.kind === "back") {
             await page.goBack();
-          } else {
+          } else if (s.kind === "wait") {
             await page.waitForTimeout(s.seconds * 1000);
           }
           await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
