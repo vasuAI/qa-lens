@@ -24,7 +24,7 @@ import { DeleteButton } from "@/app/delete-button";
 import { jiraConfigured } from "@/lib/jira";
 import { readStoryParts } from "@/lib/story-text";
 import { can, requireUser } from "@/lib/auth";
-import { AutoRefresh, InputsForm, JiraButton } from "./client";
+import { AutoRefresh, InputsForm, JiraButton, RunCheck } from "./client";
 
 type Tab = "inputs" | "cases" | "run" | "issues";
 const TABS: { key: Tab; label: string }[] = [
@@ -308,13 +308,26 @@ function RunPanel({
       Inputs
     </Link>
   );
-  const check = (name: string, label: string, on: boolean, disabled = false, title = "") => (
-    <label className="flex items-center gap-2 text-[12.5px] text-ink-2" title={title}>
-      <input type="checkbox" name={name} defaultChecked={on} disabled={disabled} className="size-3.5 accent-[var(--accent)]" />
-      {label}
-    </label>
+  const check = (
+    agent: "web" | "mobile" | "ios",
+    name: string,
+    label: string,
+    on: boolean,
+    disabled = false,
+    title = "",
+  ) => (
+    <RunCheck
+      moduleId={moduleId}
+      agent={agent}
+      name={name}
+      label={label}
+      defaultOn={on}
+      disabled={disabled}
+      title={title}
+    />
   );
-  const figmaCheck = (what: string) => check("compareFigma", `Compare ${what} with Figma`, !!figma, !figma, figma ? "" : "Add the Figma link in Inputs to turn this on");
+  const figmaCheck = (agent: "web" | "mobile" | "ios", what: string) =>
+    check(agent, "compareFigma", `Compare ${what} with Figma`, !!figma, !figma, figma ? "" : "Add the Figma link in Inputs to turn this on");
   const again = (action: (fd: FormData) => Promise<void>, show: boolean, agent: string, source?: string) =>
     figma && show ? (
       <form action={action}>
@@ -354,8 +367,8 @@ function RunPanel({
               {webUrl ? <span className="break-all">{webUrl}</span> : <>Add the web app URL in {inputs} first.</>}
             </p>
           </div>
-          {check("useTestAccount", "Log in with the test account", true)}
-          {figmaCheck("pages")}
+          {check("web", "useTestAccount", "Log in with the test account", true)}
+          {figmaCheck("web", "pages")}
           <button className="btn" disabled={!webUrl || busy(...BUSY["Web design"])}>
             {busy(...BUSY["Web design"]) ? "Running…" : "Run web agent"}
           </button>
@@ -368,16 +381,18 @@ function RunPanel({
             <h2 className="text-[14.5px] font-semibold">Android agent</h2>
             <p className="mt-0.5 text-[12.5px] text-muted">{apk || <>Upload an APK in {inputs} first.</>}</p>
           </div>
-          {check("useTestAccount", "Log in with the test account", true)}
+          {check("mobile", "useTestAccount", "Log in with the test account", true)}
           {check(
+            "mobile",
             "freshInstall",
             "Fresh install (clear login / app data)",
             true,
             false,
             "On by default for a clean start. Untick to keep the current login and continue from Home on re-runs.",
           )}
-          {figmaCheck("screens")}
+          {figmaCheck("mobile", "screens")}
           {check(
+            "mobile",
             "runFunctionalTests",
             "Functional testing",
             true,
@@ -396,16 +411,18 @@ function RunPanel({
             <h2 className="text-[14.5px] font-semibold">iOS agent</h2>
             <p className="mt-0.5 text-[12.5px] text-muted">{ios || <>Upload the .ipa or a simulator build in {inputs} first.</>}</p>
           </div>
-          {check("useTestAccount", "Log in with the test account", true)}
+          {check("ios", "useTestAccount", "Log in with the test account", true)}
           {check(
+            "ios",
             "freshInstall",
             "Fresh install (clear login / app data)",
             true,
             false,
             "On by default for a clean start. Untick to keep the current login and continue from Home on re-runs.",
           )}
-          {figmaCheck("screens")}
+          {figmaCheck("ios", "screens")}
           {check(
+            "ios",
             "runFunctionalTests",
             "Functional testing",
             true,
