@@ -3,7 +3,7 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
-  serverExternalPackages: ["pg-boss"],
+  serverExternalPackages: ["pg-boss", "xlsx", "mammoth", "word-extractor"],
   turbopack: {
     rules: {
       "*.css": {

@@ -22,6 +22,7 @@ import {
 } from "@/app/actions";
 import { DeleteButton } from "@/app/delete-button";
 import { jiraConfigured } from "@/lib/jira";
+import { readStoryParts } from "@/lib/story-text";
 import { can, requireUser } from "@/lib/auth";
 import { AutoRefresh, InputsForm, JiraButton } from "./client";
 
@@ -58,6 +59,7 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
   const hasIosRun = (await db.run.count({ where: { moduleId: id, agent: "iOS", status: "DONE" } })) > 0;
 
   const openIssues = mod.issues.filter((i) => i.status !== "FALSE_POSITIVE");
+  const storyLead = readStoryParts({ story: mod.story, acceptanceCriteria: mod.acceptanceCriteria, testData: mod.testData }).story;
   const fallbackTab: Tab = openIssues.length ? "issues" : mod.testCases.length ? "cases" : "inputs";
   const tab = (TABS.some((t) => t.key === one(sp.tab)) ? one(sp.tab) : fallbackTab) as Tab;
   const job = mod.jobs[0];
@@ -78,7 +80,7 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
             {mod.storyKey && <span className="tag ml-2">{mod.storyKey}</span>}
           </div>
           <h1 className="mt-1 text-[22px] font-semibold">{mod.name}</h1>
-          {mod.story && <p className="mt-0.5 max-w-3xl text-[13.5px] text-muted">{mod.story}</p>}
+          {storyLead && <p className="mt-0.5 max-w-3xl text-[13.5px] leading-relaxed text-muted">{storyLead}</p>}
         </div>
         <div className="flex items-center gap-2">
           <span

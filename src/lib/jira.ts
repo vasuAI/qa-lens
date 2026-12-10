@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Issue, Module, Project, Severity } from "@prisma/client";
 import { runDir } from "./storage";
+import { arrangeStory } from "./story-text";
 import { SEV_LABEL } from "./ui";
 
 const PRIORITY: Record<Severity, string> = { BLOCKER: "Highest", CRITICAL: "High", MAJOR: "Medium", MINOR: "Low", TRIVIAL: "Lowest" };
@@ -18,10 +19,23 @@ const PRIORITY: Record<Severity, string> = { BLOCKER: "Highest", CRITICAL: "High
 export const jiraConfigured = () =>
   !!(process.env.JIRA_BASE_URL && process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN && process.env.JIRA_PROJECT_KEY);
 
+type JiraAuth = { base: string; auth: string };
+
+/** Reading a story only needs the site and login. Creating issues also needs JIRA_PROJECT_KEY. */
+function jiraAuth(): JiraAuth {
+  const base = process.env.JIRA_BASE_URL?.replace(/\/+$/, "") ?? "";
+  const email = process.env.JIRA_EMAIL ?? "";
+  const token = process.env.JIRA_API_TOKEN ?? "";
+  if (!base || !email || !token) {
+    throw new Error("Jira is not set up. Add JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN to .env and restart.");
+  }
+  return { base, auth: `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}` };
+}
+
 function conf() {
-  const base = process.env.JIRA_BASE_URL!.replace(/\/+$/, "");
-  const auth = `Basic ${Buffer.from(`${process.env.JIRA_EMAIL}:${process.env.JIRA_API_TOKEN}`).toString("base64")}`;
-  return { base, auth, project: process.env.JIRA_PROJECT_KEY!, type: process.env.JIRA_ISSUE_TYPE || "Bug" };
+  const project = process.env.JIRA_PROJECT_KEY;
+  if (!project) throw new Error("Jira is not set up. Add JIRA_PROJECT_KEY to .env and restart.");
+  return { ...jiraAuth(), project, type: process.env.JIRA_ISSUE_TYPE || "Bug" };
 }
 
 type Adf = Record<string, unknown>;
@@ -89,7 +103,7 @@ function attachments(issue: Issue) {
 }
 
 async function call(pathname: string, init: RequestInit) {
-  const { base, auth } = conf();
+  const { base, auth } = jiraAuth();
   const res = await fetch(`${base}${pathname}`, {
     ...init,
     headers: { authorization: auth, accept: "application/json", ...(init.headers ?? {}) },
@@ -101,6 +115,162 @@ async function call(pathname: string, init: RequestInit) {
     json = JSON.parse(body);
   } catch {}
   return { res, json, body };
+}
+
+const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
+
+/** A browse URL, a board link with selectedIssue, or a bare key such as CWC-12. */
+export function jiraIssueRef(input: string): { key: string; host: string | null } | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const bare = trimmed.match(/^[A-Za-z][A-Za-z0-9_]+-\d+$/);
+  if (bare) return { key: bare[0].toUpperCase(), host: null };
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  const selected = url.searchParams.get("selectedIssue") ?? url.searchParams.get("issueKey");
+  if (selected && ISSUE_KEY.test(selected.toUpperCase())) return { key: selected.toUpperCase(), host: url.host };
+  const parts = url.pathname.split("/").filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = decodeURIComponent(parts[i]).toUpperCase();
+    if (ISSUE_KEY.test(part)) return { key: part, host: url.host };
+  }
+  return null;
+}
+
+type AdfNode = { type?: string; text?: string; attrs?: { text?: string }; content?: AdfNode[] };
+
+function adfText(node: AdfNode | undefined): string {
+  if (!node) return "";
+  if (node.type === "text") return node.text ?? "";
+  if (node.type === "hardBreak") return "\n";
+  if (node.type === "mention") return node.attrs?.text ?? "";
+  return (node.content ?? []).map(adfText).join("");
+}
+
+const SECTION = /^(acceptance criteria|test data)\s*:?$/i;
+
+/** Headings and labelled paragraphs split a Jira description into story, criteria and test data. */
+function adfSections(node: AdfNode): { heading: string; lines: string[] }[] {
+  const sections: { heading: string; lines: string[] }[] = [{ heading: "", lines: [] }];
+  const walk = (n: AdfNode) => {
+    const label = n.type === "paragraph" || n.type === "heading" ? adfText(n).trim() : "";
+    if (n.type === "heading" || (n.type === "paragraph" && SECTION.test(label))) {
+      sections.push({ heading: label, lines: [] });
+      return;
+    }
+    if (n.type === "paragraph" || n.type === "codeBlock") {
+      const line = adfText(n).trim();
+      if (line) sections[sections.length - 1].lines.push(line);
+      return;
+    }
+    if (n.type === "listItem") {
+      const line = adfText(n).replace(/\s+/g, " ").trim();
+      if (line) sections[sections.length - 1].lines.push(line);
+      return;
+    }
+    for (const child of n.content ?? []) walk(child);
+  };
+  walk(node);
+  return sections;
+}
+
+function fieldText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (value && typeof value === "object" && (value as AdfNode).type === "doc") {
+    return adfSections(value as AdfNode)
+      .flatMap((s) => s.lines)
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
+function joinUnique(parts: string[]) {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of parts.map((s) => s.trim()).filter(Boolean)) {
+    if (seen.has(part)) continue;
+    seen.add(part);
+    out.push(part);
+  }
+  return out.join("\n");
+}
+
+function plainSections(text: string) {
+  const sections: { heading: string; lines: string[] }[] = [{ heading: "", lines: [] }];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim().replace(/^[*#-]\s+/, "");
+    if (SECTION.test(trimmed)) sections.push({ heading: trimmed, lines: [] });
+    else if (trimmed) sections[sections.length - 1].lines.push(trimmed);
+  }
+  return sections;
+}
+
+export type JiraStoryFields = { story: string; acceptanceCriteria: string; testData: string };
+
+/** Pulls the story text, acceptance criteria and test data out of a Jira issue payload. */
+export function storyFromJiraIssue(issue: { fields?: Record<string, unknown>; names?: Record<string, string> }): JiraStoryFields {
+  const fields = issue.fields ?? {};
+  const names = issue.names ?? {};
+  const summary = typeof fields.summary === "string" ? fields.summary.trim() : "";
+  const description = fields.description;
+  const sections = description && typeof description === "object" && (description as AdfNode).type === "doc" ? adfSections(description as AdfNode) : [];
+  const ac: string[] = [];
+  const test: string[] = [];
+  const story: string[] = [];
+  if (typeof description === "string" && description.trim()) {
+    const plain = plainSections(description);
+    if (plain.some((s) => s.heading)) sections.push(...plain);
+    else story.push(description.trim());
+  }
+  for (const section of sections) {
+    if (/acceptance criteria/i.test(section.heading)) ac.push(section.lines.join("\n"));
+    else if (/test data/i.test(section.heading)) test.push(section.lines.join("\n"));
+    else if (section.lines.length) story.push(section.heading && !/^(description|user story|story)$/i.test(section.heading) ? `${section.heading}\n${section.lines.join("\n")}` : section.lines.join("\n"));
+  }
+  for (const [id, name] of Object.entries(names)) {
+    if (id === "summary" || id === "description") continue;
+    const value = fieldText(fields[id]);
+    if (!value) continue;
+    if (/acceptance criteria/i.test(name)) ac.push(value);
+    else if (/^test data$/i.test(name)) test.push(value);
+  }
+  let storyText = joinUnique(story);
+  if (!storyText) storyText = summary;
+  else if (summary && !storyText.toLowerCase().includes(summary.toLowerCase())) storyText = `${summary}\n\n${storyText}`;
+  const arranged = arrangeStory({
+    storyKey: "",
+    name: summary,
+    story: storyText,
+    acceptanceCriteria: joinUnique(ac),
+    testData: joinUnique(test),
+  });
+  return { story: arranged.story, acceptanceCriteria: arranged.acceptanceCriteria, testData: arranged.testData };
+}
+
+export async function fetchJiraStory(link: string) {
+  const ref = jiraIssueRef(link);
+  if (!ref) throw new Error("Paste a Jira issue link, like https://your-team.atlassian.net/browse/CWC-12.");
+  const { base } = jiraAuth();
+  let expected = "";
+  try {
+    expected = new URL(base).host;
+  } catch {
+    throw new Error("JIRA_BASE_URL is not a valid URL.");
+  }
+  if (ref.host && ref.host !== expected) throw new Error(`That link is on ${ref.host}, but Jira is set up for ${expected}.`);
+  const r = await call(`/rest/api/3/issue/${encodeURIComponent(ref.key)}?expand=names`, { method: "GET" });
+  if (r.res.status === 401 || r.res.status === 403) throw new Error(`Jira refused the login (${r.res.status}). Check JIRA_EMAIL and JIRA_API_TOKEN.`);
+  if (r.res.status === 404) throw new Error(`Jira issue ${ref.key} was not found, or this token cannot see it.`);
+  if (!r.res.ok) throw new Error(`Jira error ${r.res.status}`);
+  const issue = JSON.parse(r.body) as { key?: string; fields?: Record<string, unknown>; names?: Record<string, string> };
+  const fields = storyFromJiraIssue(issue);
+  if (!fields.story) throw new Error(`${ref.key} has no summary or description to import.`);
+  return { key: issue.key || ref.key, url: `${base}/browse/${issue.key || ref.key}`, ...fields };
 }
 
 export async function createJiraIssue(issue: Issue, mod: Module & { project: Project }) {

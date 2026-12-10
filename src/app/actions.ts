@@ -11,7 +11,9 @@ import { rm } from "node:fs/promises";
 import { apkPath, runDir } from "@/lib/storage";
 import { iosAppDir } from "@/lib/ios";
 import { SEVERITIES } from "@/lib/ui";
-import { createJiraIssue, jiraConfigured } from "@/lib/jira";
+import { createJiraIssue, fetchJiraStory, jiraConfigured } from "@/lib/jira";
+import { importedModuleName, type ImportedStory } from "@/lib/stories-sheet";
+import { storiesFromFile } from "@/lib/stories-file";
 import { can, getUser, requireUser } from "@/lib/auth";
 
 // Every action checks the session itself: QA or Admin can change things, Viewers can only read.
@@ -189,6 +191,175 @@ export async function startWebDesignCompare(fd: FormData) {
   const run = await db.run.create({ data: { moduleId, agent: "Web design" } });
   await enqueue(QUEUES.runWebDesign, { runId: run.id, moduleId });
   redirect(`/modules/${moduleId}?tab=run`);
+}
+
+export type UploadedStory = {
+  id: string;
+  name: string;
+  storyKey: string;
+  story: string;
+  acceptanceCriteria: string;
+  testData: string;
+};
+
+export type JiraStoryState =
+  | { ok: true; storyKey: string; story: string; acceptanceCriteria: string; testData: string; message: string; stories?: UploadedStory[] }
+  | { ok: false; message: string };
+
+/** Reads a Jira issue link and stores the story, acceptance criteria and any test data on the module. */
+export async function readJiraStory(moduleId: string, link: string): Promise<JiraStoryState> {
+  const denied = await notQa();
+  if (denied) return { ok: false, message: denied.message };
+  const mod = await db.module.findUnique({ where: { id: moduleId } });
+  if (!mod) return { ok: false, message: "That module no longer exists." };
+  try {
+    const story = await fetchJiraStory(link);
+    const testData = story.testData || mod.testData;
+    await db.module.update({
+      where: { id: moduleId },
+      data: {
+        storyKey: story.key,
+        story: story.story,
+        acceptanceCriteria: story.acceptanceCriteria,
+        testData,
+      },
+    });
+    revalidatePath(`/modules/${moduleId}`);
+    return {
+      ok: true,
+      storyKey: story.key,
+      story: story.story,
+      acceptanceCriteria: story.acceptanceCriteria,
+      testData,
+      message: `Filled ${story.key} from Jira.`,
+    };
+  } catch (err) {
+    return { ok: false, message: (err as Error).message };
+  }
+}
+
+const SHEET_LIMIT = 20;
+const SHEET_BYTES = 5 * 1024 * 1024;
+
+/** Fills this module from a spreadsheet and adds the other rows as related stories in the same project. */
+export async function importStoryFiles(moduleId: string, fd: FormData): Promise<JiraStoryState> {
+  const denied = await notQa();
+  if (denied) return { ok: false, message: denied.message };
+  const mod = await db.module.findUnique({ where: { id: moduleId } });
+  if (!mod) return { ok: false, message: "That module no longer exists." };
+  const files = fd.getAll("files").filter((file): file is File => file instanceof File && file.size > 0);
+  if (!files.length) return { ok: false, message: "Choose a Word, CSV, Excel, or XML file." };
+  if (files.length > SHEET_LIMIT) return { ok: false, message: `Upload up to ${SHEET_LIMIT} files at a time.` };
+  try {
+    const stories: ImportedStory[] = [];
+    for (const file of files) {
+      if (file.size > SHEET_BYTES) return { ok: false, message: `${file.name} is larger than 5 MB.` };
+      stories.push(...(await storiesFromFile(Buffer.from(await file.arrayBuffer()), file.name)));
+    }
+    const primaryAt = pickPrimary(stories, mod.storyKey, mod.name);
+    const primary = stories[primaryAt];
+    const testData = primary.testData || mod.testData;
+    await db.module.update({
+      where: { id: mod.id },
+      data: {
+        storyKey: primary.storyKey || null,
+        story: primary.story,
+        acceptanceCriteria: primary.acceptanceCriteria,
+        testData,
+      },
+    });
+    const siblings = await db.module.findMany({
+      where: { projectId: mod.projectId },
+      select: { id: true, name: true, storyKey: true, testData: true },
+    });
+    const used = new Set<string>([mod.id]);
+    const listed: UploadedStory[] = [];
+    listed[primaryAt] = {
+      id: mod.id,
+      name: mod.name,
+      storyKey: primary.storyKey,
+      story: primary.story,
+      acceptanceCriteria: primary.acceptanceCriteria,
+      testData,
+    };
+    for (let i = 0; i < stories.length; i++) {
+      if (i === primaryAt) continue;
+      const story = stories[i];
+      if (story.storyKey && listed.some((item) => item?.storyKey.toLowerCase() === story.storyKey.toLowerCase())) continue;
+      const moduleName = importedModuleName(story);
+      const existing = siblings.find((item) => {
+        if (used.has(item.id)) return false;
+        const keyMatch = !!story.storyKey && item.storyKey?.toLowerCase() === story.storyKey.toLowerCase();
+        const nameMatch = item.name.toLowerCase() === moduleName.toLowerCase();
+        return keyMatch || nameMatch;
+      });
+      const storedTest = story.testData || existing?.testData || "";
+      if (existing) {
+        await db.module.update({
+          where: { id: existing.id },
+          data: {
+            storyKey: story.storyKey || existing.storyKey,
+            story: story.story,
+            acceptanceCriteria: story.acceptanceCriteria,
+            ...(story.testData ? { testData: story.testData } : {}),
+          },
+        });
+        used.add(existing.id);
+        listed[i] = {
+          id: existing.id,
+          name: existing.name,
+          storyKey: story.storyKey || existing.storyKey || "",
+          story: story.story,
+          acceptanceCriteria: story.acceptanceCriteria,
+          testData: storedTest,
+        };
+        continue;
+      }
+      const created = await db.module.create({
+        data: {
+          projectId: mod.projectId,
+          name: moduleName,
+          storyKey: story.storyKey || null,
+          story: story.story,
+          acceptanceCriteria: story.acceptanceCriteria,
+          testData: story.testData,
+        },
+      });
+      siblings.push({ id: created.id, name: created.name, storyKey: created.storyKey, testData: created.testData });
+      used.add(created.id);
+      listed[i] = {
+        id: created.id,
+        name: created.name,
+        storyKey: story.storyKey,
+        story: story.story,
+        acceptanceCriteria: story.acceptanceCriteria,
+        testData: story.testData,
+      };
+    }
+    revalidatePath(`/modules/${moduleId}`);
+    revalidatePath("/", "layout");
+    const read = stories.length > 1 ? `Read ${stories.length} stories.` : primary.storyKey ? `Read ${primary.storyKey}.` : "Read the story from your file.";
+    return {
+      ok: true,
+      storyKey: primary.storyKey,
+      story: primary.story,
+      acceptanceCriteria: primary.acceptanceCriteria,
+      testData,
+      stories: listed.filter(Boolean),
+      message: read,
+    };
+  } catch (err) {
+    return { ok: false, message: (err as Error).message };
+  }
+}
+
+function pickPrimary(stories: ImportedStory[], storyKey: string | null, moduleName: string) {
+  if (storyKey) {
+    const match = stories.findIndex((story) => story.storyKey.toLowerCase() === storyKey.toLowerCase());
+    if (match >= 0) return match;
+  }
+  const byName = stories.findIndex((story) => story.name.toLowerCase() === moduleName.toLowerCase());
+  return byName >= 0 ? byName : 0;
 }
 
 export type JiraState = { ok: boolean; message: string } | null;
