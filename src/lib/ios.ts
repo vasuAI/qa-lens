@@ -166,16 +166,22 @@ async function simulators(): Promise<SimDevice[]> {
   return Object.entries(data.devices).flatMap(([runtime, list]) => list.map((d) => ({ ...d, runtime })));
 }
 
-/** IOS_SIMULATOR (name or UDID) from .env, else the newest iPhone 17 / any iPhone. Boots it if needed. */
+/** IOS_SIMULATOR (name or UDID) from .env, else a booted iPhone, else newest iPhone 17 / any iPhone. Boots it if needed. */
 async function pickSimulator(onWait: (m: string) => Promise<void>): Promise<SimDevice> {
   const all = (await simulators()).filter((d) => /iPhone/.test(d.name));
   if (!all.length) throw new Error("No iPhone simulators found. Install an iOS runtime in Xcode > Settings > Components.");
   const want = process.env.IOS_SIMULATOR;
   const byRuntime = (a: SimDevice, b: SimDevice) => b.runtime.localeCompare(a.runtime, undefined, { numeric: true });
+  const booted = [...all].filter((d) => d.state === "Booted").sort(byRuntime);
   const sim = want
     ? all.find((d) => d.udid === want || d.name === want)
-    : [...all].sort(byRuntime).find((d) => d.name === "iPhone 17") ?? [...all].sort(byRuntime)[0];
+    : booted[0] ?? [...all].sort(byRuntime).find((d) => d.name === "iPhone 17") ?? [...all].sort(byRuntime)[0];
   if (!sim) throw new Error(`Simulator "${want}" not found. Set IOS_SIMULATOR to a name or UDID from 'xcrun simctl list devices'.`);
+  // Extra booted sims make XCTest app launches time out (XCTDaemonErrorDomain Code=5).
+  for (const extra of booted.filter((d) => d.udid !== sim.udid)) {
+    await onWait(`Shutting down extra simulator ${extra.name} (keeps WebDriverAgent launches reliable)`);
+    await run("xcrun", ["simctl", "shutdown", extra.udid]).catch(() => {});
+  }
   if (sim.state !== "Booted") {
     await onWait(`Booting ${sim.name}`);
     await run("xcrun", ["simctl", "boot", sim.udid]).catch(() => {});
@@ -193,9 +199,17 @@ async function wda<T = unknown>(method: string, p: string, body?: unknown, timeo
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(timeoutMs),
   });
-  const json = (await res.json().catch(() => ({}))) as { value?: T & { error?: string; message?: string } };
+  // WDA puts sessionId on the response root and sometimes also inside value — keep both.
+  const json = (await res.json().catch(() => ({}))) as {
+    value?: T & { error?: string; message?: string; sessionId?: string };
+    sessionId?: string;
+  };
   if (!res.ok) throw new Error(`WebDriverAgent ${method} ${p}: ${json.value?.message ?? res.status}`);
-  return json.value as T;
+  const value = json.value;
+  if (value && typeof value === "object" && json.sessionId && !(value as { sessionId?: string }).sessionId) {
+    return { ...(value as object), sessionId: json.sessionId } as T;
+  }
+  return value as T;
 }
 
 const wdaUp = () => wda<{ ready?: boolean }>("GET", "/status", undefined, 3000).then(() => true, () => false);
@@ -218,7 +232,8 @@ async function ensureWda(sim: SimDevice, onWait: (m: string) => Promise<void>) {
     try {
       const { stdout } = await run(
         "xcodebuild",
-        ["build-for-testing", "-project", WDA_PROJECT, "-scheme", "WebDriverAgentRunner", "-destination", `platform=iOS Simulator,id=${sim.udid}`, "-derivedDataPath", WDA_BUILD, "CODE_SIGNING_ALLOWED=NO"],
+        // Xcode 16+ rejects WDA's default IPHONEOS_DEPLOYMENT_TARGET=12.0; override for modern SDKs.
+        ["build-for-testing", "-project", WDA_PROJECT, "-scheme", "WebDriverAgentRunner", "-destination", `platform=iOS Simulator,id=${sim.udid}`, "-derivedDataPath", WDA_BUILD, "CODE_SIGNING_ALLOWED=NO", "IPHONEOS_DEPLOYMENT_TARGET=15.0"],
         { timeout: 900_000, maxBuffer: 200 * 1024 * 1024 },
       );
       await writeFile(log, stdout);
@@ -349,19 +364,48 @@ export class IosDevice implements MobileDevice {
   async launch() {
     const t0 = Date.now();
     if (this.sid) await wda("DELETE", `/session/${this.sid}`).catch(() => {});
+    this.sid = "";
     await this.newSession();
     return Date.now() - t0;
   }
 
+  /**
+   * Open a WDA session on the app.
+   * Prefer POST /session with bundleId (normal path). If XCUITest times out launching the app
+   * (XCTDaemonErrorDomain Code=5), pre-launch with simctl and retry once.
+   */
   private async newSession() {
-    const s = await wda<{ sessionId: string }>("POST", "/session", {
-      capabilities: { alwaysMatch: { bundleId: this.app.bundleId, shouldWaitForQuiescence: false, shouldUseTestManagerForVisibilityDetection: false } },
-    });
-    this.sid = (s as unknown as { sessionId?: string }).sessionId ?? "";
-    if (!this.sid) {
-      const st = await wda<{ sessionId: string }>("GET", "/status");
-      this.sid = st.sessionId;
+    const caps = {
+      alwaysMatch: {
+        bundleId: this.app.bundleId,
+        shouldWaitForQuiescence: false,
+        shouldUseTestManagerForVisibilityDetection: false,
+      },
+    };
+    let lastErr: Error | null = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        if (attempt === 2) {
+          await run("xcrun", ["simctl", "terminate", this.sim.udid, this.app.bundleId]).catch(() => {});
+          await run("xcrun", ["simctl", "launch", this.sim.udid, this.app.bundleId], { timeout: 120_000 });
+          await sleep(3000);
+        }
+        const value = await wda<{ sessionId?: string }>("POST", "/session", { capabilities: caps }, 180_000);
+        this.sid = value?.sessionId ?? "";
+        if (!this.sid) throw new Error("WebDriverAgent opened a session but returned no session id");
+        return;
+      } catch (err) {
+        lastErr = err as Error;
+        if (this.sid) await wda("DELETE", `/session/${this.sid}`).catch(() => {});
+        this.sid = "";
+        const launchTimeout = /timed out attempting to launch|Code=5|no session id/i.test(lastErr.message);
+        if (attempt === 1 && !launchTimeout) break;
+        await sleep(2000);
+      }
     }
+    throw new Error(
+      `WebDriverAgent could not control ${this.app.bundleId}: ${lastErr?.message ?? "unknown error"}. Keep a single Simulator booted, or erase it in Xcode › Window › Devices and Simulators.`,
+    );
   }
 
   /**
@@ -427,12 +471,48 @@ export class IosDevice implements MobileDevice {
   async tap(x: number, y: number) {
     await this.call("POST", () => `/session/${this.sid}/wda/tap`, { x: x / this.scale, y: y / this.scale });
   }
+
+  /** W3C / WDA id of the focused element, if any. */
+  private async activeElementId(): Promise<string | null> {
+    const el = await wda<Record<string, string>>("GET", `/session/${this.sid}/element/active`).catch(() => null);
+    if (!el) return null;
+    return el.ELEMENT || el.element || el["element-6066-11e4-a52e-4f735466cecf"] || null;
+  }
+
+  /**
+   * Type into the focused field. Prefer element `/value` (XCUITest typeText) — raw `/wda/keys`
+   * often mangles emails (`@`) and passwords (`#`) in React Native fields (e.g. "aycom" instead of the full address).
+   */
   async type(text: string) {
-    if (text) await this.call("POST", () => `/session/${this.sid}/wda/keys`, { value: [...text] });
+    if (!text) return;
+    const id = await this.activeElementId();
+    if (id) {
+      await wda("POST", `/session/${this.sid}/element/${id}/value`, { value: [...text] }, 30_000);
+      return;
+    }
+    // Clipboard paste fallback (still better than per-key for special characters).
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn("xcrun", ["simctl", "pbcopy", this.sim.udid], { stdio: ["pipe", "ignore", "pipe"] });
+        let err = "";
+        child.stderr?.on("data", (d: Buffer) => (err += d.toString()));
+        child.on("error", reject);
+        child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(err || `pbcopy exit ${code}`))));
+        child.stdin?.end(text, "utf8");
+      });
+      await this.call("POST", () => `/session/${this.sid}/wda/keys`, { value: ["\uE03D", "v"] });
+      return;
+    } catch {
+      await this.call("POST", () => `/session/${this.sid}/wda/keys`, { value: [...text] });
+    }
   }
   async clearField() {
-    // Select-all is not reliable in every field; delete characters instead.
-    await wda("POST", `/session/${this.sid}/wda/keys`, { value: Array(40).fill("\b") }).catch(() => {});
+    const id = await this.activeElementId();
+    if (id) {
+      await wda("POST", `/session/${this.sid}/element/${id}/clear`).catch(() => {});
+    }
+    // Extra backspaces for RN fields that ignore clear / keep autofill leftovers.
+    await wda("POST", `/session/${this.sid}/wda/keys`, { value: Array(80).fill("\b") }).catch(() => {});
   }
   /** Is the on-screen keyboard showing? (raw tree: nodes() hides the keyboard on purpose) */
   private async keyboardShown() {

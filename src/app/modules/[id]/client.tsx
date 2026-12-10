@@ -3,6 +3,7 @@
 import { useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { saveInputs, sendToJira, type JiraState, type SaveState } from "@/app/actions";
+import { ScreenPathField } from "./screen-path";
 
 /** Re-renders the page every few seconds while a background job is running. */
 export function AutoRefresh({ active, everyMs = 2000 }: { active: boolean; everyMs?: number }) {
@@ -197,23 +198,19 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
       <div {...panel("path")}>
         <fieldset className="grid gap-3 card p-4">
           <legend className="label px-1">Path to this module&apos;s screen (optional)</legend>
-              <p className="text-xs text-muted">
-                Usually not needed: the agents find the screen from the words in the story. Add steps only for a screen they
-                cannot reach on their own. One step per line, same for web and mobile.
-              </p>
-              <textarea
-                id="targetPath"
-                name="targetPath"
-                defaultValue={mod.targetPath}
-                rows={4}
-                className="field font-mono text-xs"
-                spellCheck={false}
-                placeholder={'login\ntap "Shop"\ntap "Running shoes"\ntap "Add to cart"'}
-              />
-              <p className="text-xs text-muted">
-                <code>login</code> · <code>open /cart</code> (web URL or app deep link) · <code>tap &quot;…&quot;</code> · <code>tap? &quot;…&quot;</code> (only if shown) ·{" "}
-                <code>type &quot;…&quot; into &quot;…&quot;</code> · <code>back</code> · <code>wait 2</code>
-              </p>
+          <p className="text-xs text-muted">
+            Optional. Same for every project: leave empty to use the story, or list the exact steps to this screen.
+            When a path is saved, agents follow only those steps and stay there.
+          </p>
+          <ScreenPathField
+            defaultValue={mod.targetPath}
+            webUrl={mod.webUrl}
+            story={mod.story}
+            acceptanceCriteria={mod.acceptanceCriteria}
+            testData={mod.testData}
+            hasWeb={!!mod.webUrl}
+            hasMobile={!!(builds.android.id || builds.ios.id)}
+          />
         </fieldset>
       </div>
 
