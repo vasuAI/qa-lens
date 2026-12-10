@@ -6,6 +6,13 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
+/** uiautomator prints "ERROR: …" on stdout; cat's "No such file" on stderr is just the aftermath. */
+function dumpFailure(err: unknown) {
+  const e = err as { stdout?: string; stderr?: string };
+  const lines = `${e.stdout ?? ""}\n${e.stderr ?? ""}`.split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.find((l) => /^ERROR:/i.test(l)) ?? lines[0] ?? "uiautomator dump failed";
+}
+
 export const SDK = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(os.homedir(), "Library/Android/sdk");
 const ADB = path.join(SDK, "platform-tools/adb");
 const EMULATOR = path.join(SDK, "emulator/emulator");
@@ -73,9 +80,26 @@ export class Device {
     return (await this.adb(["exec-out", "screencap", "-p"], { binary: true })) as unknown as Buffer;
   }
 
+  /** Accessibility tree. The emulator often refuses a dump until the screen is idle, so retry. */
   async uiDump(): Promise<string> {
-    const out = await this.shell("uiautomator dump /sdcard/qa-lens-ui.xml >/dev/null 2>&1; cat /sdcard/qa-lens-ui.xml", 30_000);
-    return out.includes("<hierarchy") ? out.slice(out.indexOf("<?xml") >= 0 ? out.indexOf("<?xml") : 0) : "";
+    let reason = "";
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      try {
+        // Remove the previous file first, or a failed dump can return a stale tree.
+        const out = await this.shell(
+          "rm -f /sdcard/qa-lens-ui.xml; uiautomator dump /sdcard/qa-lens-ui.xml; cat /sdcard/qa-lens-ui.xml",
+          45_000,
+        );
+        const xml = out.indexOf("<?xml");
+        const hierarchy = out.indexOf("<hierarchy");
+        if (hierarchy >= 0) return out.slice(xml >= 0 ? xml : hierarchy);
+        reason = out.replace(/\s+/g, " ").trim().slice(0, 200);
+      } catch (err) {
+        reason = dumpFailure(err);
+      }
+      await sleep(700 * attempt);
+    }
+    throw new Error(`Could not read the Android screen (${reason}).`);
   }
 
   /** Makes the emulator predictable for automation (test device only). */
