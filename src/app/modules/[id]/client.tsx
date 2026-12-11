@@ -142,6 +142,17 @@ function groupCatalog(items: CatalogRequest[]) {
   return order.map((name) => ({ name, items: map.get(name) ?? [] }));
 }
 
+/** Sections that already have APIs saved on this module, so a return visit shows them instead of a blank list. */
+function savedSections(items: CatalogRequest[], picked: string[]) {
+  const wanted = new Set(picked);
+  const names: string[] = [];
+  for (const item of items) {
+    if (!wanted.has(item.key) || names.includes(item.section)) continue;
+    names.push(item.section);
+  }
+  return names;
+}
+
 function SectionCheck({ checked, indeterminate, disabled, onChange }: { checked: boolean; indeterminate: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -176,7 +187,7 @@ export function InputsForm({
   const [apiBaseUrl, setApiBaseUrl] = useState(mod.apiBaseUrl);
   const [swaggerUrl, setSwaggerUrl] = useState("");
   const [fileName, setFileName] = useState("");
-  const [preview, setPreview] = useState<string[]>([]);
+  const [preview, setPreview] = useState<string[]>(() => savedSections(initialCatalog, initialPicked));
   const [modulesOpen, setModulesOpen] = useState(false);
   const [collection, setCollection] = useState<{ busy: boolean; msg?: string; ok?: boolean }>({ busy: false });
   const pickGen = useRef(0);
@@ -350,7 +361,7 @@ export function InputsForm({
     setSpecText(result.spec);
     setCatalog(result.requests);
     setPicked(result.picked);
-    if (refresh) setPreview([]);
+    if (refresh) setPreview(savedSections(result.requests, result.picked));
     if (result.baseUrl) setApiBaseUrl((current) => current || result.baseUrl);
     setCollection({ busy: false, ok: true, msg: result.message });
     if (refresh) router.refresh();
@@ -404,8 +415,23 @@ export function InputsForm({
   }
 
   return (
-    <form action={action} className="grid gap-4">
+    <form
+      action={action}
+      className="grid gap-4"
+      onSubmit={() => {
+        if (pickTimer.current) clearTimeout(pickTimer.current);
+        pickGen.current += 1;
+      }}
+    >
       <input type="hidden" name="moduleId" value={mod.id} />
+      {catalog.length > 0 && (
+        <>
+          <input type="hidden" name="apiSelection" value="1" />
+          {picked.map((key) => (
+            <input key={key} type="hidden" name="apiPicked" value={key} />
+          ))}
+        </>
+      )}
       <input type="hidden" name="storyKey" value={submitted.storyKey} />
       <input type="hidden" name="story" value={submitted.story} />
       <input type="hidden" name="acceptanceCriteria" value={submitted.criteria} />
