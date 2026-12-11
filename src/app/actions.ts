@@ -5,6 +5,16 @@ import { revalidatePath } from "next/cache";
 import type { CaseStatus, IssueStatus, Severity } from "@prisma/client";
 import { db } from "@/lib/db";
 import { enqueue, QUEUES } from "@/lib/queue";
+import {
+  catalogOf,
+  collectionToSpec,
+  parseApiCollection,
+  requestKey,
+  requestsForKeys,
+  swaggerSpecCandidates,
+  type CatalogRequest,
+  type SectionApi,
+} from "@/lib/api-collection";
 import { parseSpec } from "@/lib/openapi";
 import { hasLoginCredentials, parsePath } from "@/lib/flow";
 import { rm } from "node:fs/promises";
@@ -15,6 +25,8 @@ import { createJiraIssue, fetchJiraStory, jiraConfigured } from "@/lib/jira";
 import { importedModuleName, type ImportedStory } from "@/lib/stories-sheet";
 import { storiesFromFile } from "@/lib/stories-file";
 import { can, getUser, requireUser } from "@/lib/auth";
+
+export type { CatalogRequest, SectionApi };
 
 // Every action checks the session itself: QA or Admin can change things, Viewers can only read.
 async function notQa() {
@@ -49,7 +61,7 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
   const denied = await notQa();
   if (denied) return denied;
   const id = str(fd, "moduleId");
-  const apiSpec = String(fd.get("apiSpec") ?? "");
+  let apiSpec = String(fd.get("apiSpec") ?? "");
   const apiBaseUrl = str(fd, "apiBaseUrl");
   const figmaUrl = str(fd, "figmaUrl");
   const webUrl = str(fd, "webUrl");
@@ -68,6 +80,28 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
         message:
           'Screen path needs a test account (login or go to a screen). Add email: and password: under Story & test data, then Save.',
       };
+    }
+    const saved = await db.module.findUnique({
+      where: { id },
+      select: { project: { select: { apiCollection: true } } },
+    });
+    if (fd.get("apiSelection") === "1" && saved?.project.apiCollection.trim()) {
+      try {
+        const collection = parseApiCollection(saved.project.apiCollection);
+        const known = new Set(catalogOf(collection.requests).map((request) => request.key));
+        const picked = [...new Set(fd.getAll("apiPicked").map((key) => String(key).trim()).filter((key) => known.has(key)))];
+        let current: string[] = [];
+        try {
+          current = parseSpec(apiSpec).map((endpoint) => requestKey(endpoint.method, endpoint.path)).filter((key) => known.has(key));
+        } catch {
+          current = [];
+        }
+        const same = picked.length === current.length && picked.every((key) => current.includes(key));
+        // The spec field can still hold the previous selection when Save is clicked before the tick is written.
+        if (!same) apiSpec = selectionSpec(collection.requests, picked);
+      } catch {
+        // Keep the spec already in the form when the stored collection cannot be read.
+      }
     }
     const endpoints = parseSpec(apiSpec);
     if (apiBaseUrl) new URL(apiBaseUrl);
@@ -94,6 +128,166 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
   } catch (err) {
     const msg = err instanceof TypeError ? "API base URL or web app URL is not a valid URL." : (err as Error).message;
     return { ok: false, message: msg };
+  }
+}
+
+export type ApiCollectionState =
+  | { ok: true; message: string; spec: string; requests: CatalogRequest[]; picked: string[]; baseUrl: string }
+  | { ok: false; message: string };
+
+const SPEC_BYTES = 2 * 1024 * 1024;
+
+function blockedHost(hostname: string) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return host === "metadata.google.internal" || host === "169.254.169.254";
+}
+
+/** Swagger UI does not offer the spec as a file. Follow the page link to `/swagger-json`. */
+async function readSpecFromUrl(input: string) {
+  let page: URL;
+  try {
+    page = new URL(input.trim());
+  } catch {
+    throw new Error("Paste a full Swagger link, starting with http:// or https://");
+  }
+  if (page.protocol !== "http:" && page.protocol !== "https:") throw new Error("The link should start with http:// or https://");
+  if (blockedHost(page.hostname)) throw new Error("That address cannot be read.");
+  let sawPage = false;
+  for (const candidate of swaggerSpecCandidates(page.toString())) {
+    const target = new URL(candidate);
+    if (target.origin !== page.origin) continue;
+    const response = await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+    if (response.status !== 200) continue;
+    const text = await response.text();
+    if (text.length > SPEC_BYTES) throw new Error("That spec is larger than 2 MB.");
+    if (/<!doctype html/i.test(text) || /<html[\s>]/i.test(text)) {
+      sawPage = true;
+      continue;
+    }
+    try {
+      const collection = parseApiCollection(text);
+      if (!collection.requests.length) continue;
+      return { text, collection, baseUrl: collection.baseUrl || page.origin };
+    } catch {
+      continue;
+    }
+  }
+  if (sawPage) {
+    throw new Error("That link opens the Swagger page. The spec was not next to it. Try the link that ends with /swagger-json.");
+  }
+  throw new Error("Could not read an API spec from that link.");
+}
+
+function pickedKeys(specText: string, requests: CatalogRequest[]) {
+  let known: Set<string>;
+  try {
+    known = new Set(parseSpec(specText).map((endpoint) => requestKey(endpoint.method, endpoint.path)));
+  } catch {
+    known = new Set();
+  }
+  return requests.map((request) => request.key).filter((key) => known.has(key));
+}
+
+function selectionSpec(requests: ReturnType<typeof parseApiCollection>["requests"], keys: string[]) {
+  const mine = requestsForKeys(requests, keys);
+  return mine.length ? collectionToSpec(mine) : "";
+}
+
+/** Saves one Swagger or Postman file for the project and keeps this module's section for the API agent. */
+export async function importApiCollection(moduleId: string, fd: FormData): Promise<ApiCollectionState> {
+  const denied = await notQa();
+  if (denied) return { ok: false, message: denied.message };
+  const mod = await db.module.findUnique({
+    where: { id: moduleId },
+    select: { id: true, name: true, storyKey: true, projectId: true, apiBaseUrl: true, apiSpec: true },
+  });
+  if (!mod) return { ok: false, message: "That module no longer exists." };
+  const file = fd.get("file");
+  const url = str(fd, "url");
+  try {
+    let text = "";
+    let baseUrl = "";
+    if (file instanceof File && file.size > 0) {
+      if (file.size > SPEC_BYTES) return { ok: false, message: `${file.name} is larger than 2 MB.` };
+      text = await file.text();
+      if (/<!doctype html/i.test(text) || /<html[\s>]/i.test(text)) {
+        return {
+          ok: false,
+          message: "That file is the Swagger page, not the API spec. The download button on that page is hidden. Paste the page link instead.",
+        };
+      }
+    } else if (url) {
+      const read = await readSpecFromUrl(url);
+      text = read.text;
+      baseUrl = read.baseUrl;
+    } else {
+      return { ok: false, message: "Paste the Swagger link or choose a Postman or OpenAPI file." };
+    }
+    const collection = parseApiCollection(text);
+    if (!collection.requests.length) return { ok: false, message: "That file has no API requests." };
+    baseUrl = baseUrl || collection.baseUrl;
+    await db.project.update({ where: { id: mod.projectId }, data: { apiCollection: text }, select: { id: true } });
+    const requests = catalogOf(collection.requests);
+    const picked = pickedKeys(mod.apiSpec, requests);
+    const spec = selectionSpec(collection.requests, picked);
+    const nextBase = !mod.apiBaseUrl && baseUrl ? baseUrl : mod.apiBaseUrl;
+    await db.module.update({
+      where: { id: mod.id },
+      data: { apiSpec: spec, ...(nextBase && !mod.apiBaseUrl ? { apiBaseUrl: nextBase } : {}) },
+    });
+    revalidatePath(`/modules/${moduleId}`);
+    const baseNote = nextBase ? "" : " Add the base URL. This spec does not include one.";
+    return {
+      ok: true,
+      spec,
+      requests,
+      picked,
+      baseUrl: nextBase,
+      message: `Read ${requests.length} APIs. Choose the modules to preview.${baseNote}`,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Could not read the spec.";
+    const reason = message.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("{") && !line.startsWith("→")).at(-1);
+    return { ok: false, message: reason && reason.length < 280 ? reason : "Could not read the spec. Paste the Swagger page link or choose the OpenAPI file." };
+  }
+}
+
+/** Saves the sections and individual APIs chosen for this module. */
+export async function applyApiSelection(moduleId: string, keys: string[]): Promise<ApiCollectionState> {
+  const denied = await notQa();
+  if (denied) return { ok: false, message: denied.message };
+  const mod = await db.module.findUnique({
+    where: { id: moduleId },
+    select: { id: true, projectId: true, apiBaseUrl: true, project: { select: { apiCollection: true } } },
+  });
+  if (!mod) return { ok: false, message: "That module no longer exists." };
+  if (!mod.project.apiCollection.trim()) return { ok: false, message: "Choose a collection or paste a Swagger link first." };
+  try {
+    const collection = parseApiCollection(mod.project.apiCollection);
+    const requests = catalogOf(collection.requests);
+    const known = new Set(requests.map((request) => request.key));
+    const picked = [...new Set(keys.map((key) => key.trim()).filter((key) => known.has(key)))];
+    const spec = selectionSpec(collection.requests, picked);
+    const nextBase = mod.apiBaseUrl || collection.baseUrl;
+    await db.module.update({
+      where: { id: mod.id },
+      data: { apiSpec: spec, ...(nextBase && !mod.apiBaseUrl ? { apiBaseUrl: nextBase } : {}) },
+    });
+    revalidatePath(`/modules/${moduleId}`);
+    const count = picked.length;
+    return {
+      ok: true,
+      spec,
+      requests,
+      picked,
+      baseUrl: nextBase,
+      message: count
+        ? `${count} ${count === 1 ? "API" : "APIs"} selected for this module.`
+        : "Nothing selected for this module yet.",
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Could not save that selection.";
+    return { ok: false, message: message.length < 280 ? message : "Could not save that selection." };
   }
 }
 

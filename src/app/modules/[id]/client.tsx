@@ -2,7 +2,7 @@
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { importStoryFiles, readJiraStory, saveInputs, sendToJira, type JiraState, type SaveState, type UploadedStory } from "@/app/actions";
+import { applyApiSelection, importApiCollection, importStoryFiles, readJiraStory, saveInputs, sendToJira, type CatalogRequest, type JiraState, type SaveState, type UploadedStory } from "@/app/actions";
 import { presentStory } from "@/lib/story-text";
 import { rememberedFileNames, rememberedStories, rememberFileNames, rememberStories } from "@/app/story-memory";
 import { rememberedRunOpt, rememberRunOpt } from "@/app/run-opt-memory";
@@ -128,14 +128,70 @@ function looksLikeJira(input: string) {
   }
 }
 
+function groupCatalog(items: CatalogRequest[]) {
+  const order: string[] = [];
+  const map = new Map<string, CatalogRequest[]>();
+  for (const item of items) {
+    const list = map.get(item.section);
+    if (list) list.push(item);
+    else {
+      map.set(item.section, [item]);
+      order.push(item.section);
+    }
+  }
+  return order.map((name) => ({ name, items: map.get(name) ?? [] }));
+}
+
+/** Sections that already have APIs saved on this module, so a return visit shows them instead of a blank list. */
+function savedSections(items: CatalogRequest[], picked: string[]) {
+  const wanted = new Set(picked);
+  const names: string[] = [];
+  for (const item of items) {
+    if (!wanted.has(item.key) || names.includes(item.section)) continue;
+    names.push(item.section);
+  }
+  return names;
+}
+
+function SectionCheck({ checked, indeterminate, disabled, onChange }: { checked: boolean; indeterminate: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return <input ref={ref} type="checkbox" className="mt-0.5" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />;
+}
+
 /**
  * All module inputs in one form, split into sub-tabs. Every panel stays mounted (only hidden), so one
  * Save keeps what was typed on the other tabs. The open tab is kept in ?in= so a link or reload returns to it.
  */
-export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { android: Build; ios: Build }; initial?: string }) {
+export function InputsForm({
+  mod,
+  catalog: initialCatalog,
+  picked: initialPicked,
+  builds,
+  initial,
+}: {
+  mod: Inputs;
+  catalog: CatalogRequest[];
+  picked: string[];
+  builds: { android: Build; ios: Build };
+  initial?: string;
+}) {
   const router = useRouter();
   const [state, action, pending] = useActionState<SaveState, FormData>(saveInputs, null);
   const [tab, setTab] = useState<SubTab>(startTab(initial));
+  const [specText, setSpecText] = useState(mod.apiSpec);
+  const [catalog, setCatalog] = useState(initialCatalog);
+  const [picked, setPicked] = useState(initialPicked);
+  const [apiBaseUrl, setApiBaseUrl] = useState(mod.apiBaseUrl);
+  const [swaggerUrl, setSwaggerUrl] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [preview, setPreview] = useState<string[]>(() => savedSections(initialCatalog, initialPicked));
+  const [modulesOpen, setModulesOpen] = useState(false);
+  const [collection, setCollection] = useState<{ busy: boolean; msg?: string; ok?: boolean }>({ busy: false });
+  const pickGen = useRef(0);
+  const pickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (initial !== "story") return;
     const url = new URL(window.location.href);
@@ -275,7 +331,7 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
     app: `${appSet}/4`,
     upload: saved.story || saved.criteria ? "✓" : "",
     type: "",
-    api: mod.apiSpec ? "✓" : "",
+    api: specText.trim() ? "✓" : "",
     path: mod.targetPath ? "✓" : "",
   };
   const savedStory: UploadedStory[] =
@@ -288,10 +344,94 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
     .filter((entry) => entry.presented.cards.length > 0);
   const showSave = tab !== "upload" || shown.length > 0;
   const panel = (t: SubTab) => ({ hidden: tab !== t, role: "tabpanel" as const, id: `inputs-${t}`, className: "grid gap-4" });
+  const groups = groupCatalog(catalog);
+  const pickedSet = new Set(picked);
+  const previewSet = new Set(preview);
+  const visibleGroups = groups.filter((group) => previewSet.has(group.name));
+
+  function togglePreview(name: string) {
+    setPreview((current) => (current.includes(name) ? current.filter((item) => item !== name) : [...current, name]));
+  }
+
+  function showCollection(result: Awaited<ReturnType<typeof importApiCollection>>, refresh: boolean) {
+    if (!result.ok) {
+      setCollection({ busy: false, ok: false, msg: result.message });
+      return;
+    }
+    setSpecText(result.spec);
+    setCatalog(result.requests);
+    setPicked(result.picked);
+    if (refresh) setPreview(savedSections(result.requests, result.picked));
+    if (result.baseUrl) setApiBaseUrl((current) => current || result.baseUrl);
+    setCollection({ busy: false, ok: true, msg: result.message });
+    if (refresh) router.refresh();
+  }
+
+  async function uploadCollection(file?: File) {
+    const body = new FormData();
+    if (file) {
+      body.set("file", file);
+      setFileName(file.name);
+    } else if (swaggerUrl.trim()) body.set("url", swaggerUrl.trim());
+    else {
+      setCollection({ busy: false, ok: false, msg: "Choose a collection or paste a Swagger link." });
+      return;
+    }
+    setCollection({ busy: true, msg: file ? `Reading ${file.name}…` : "Reading the Swagger link…" });
+    showCollection(await importApiCollection(mod.id, body), true);
+  }
+
+  function savePicked(next: string[]) {
+    const gen = ++pickGen.current;
+    if (pickTimer.current) clearTimeout(pickTimer.current);
+    pickTimer.current = setTimeout(() => {
+      setCollection({ busy: true, msg: "Saving the selection…" });
+      void applyApiSelection(mod.id, next).then((result) => {
+        if (gen !== pickGen.current) return;
+        showCollection(result, false);
+      });
+    }, 250);
+  }
+
+  function toggleSection(name: string, on: boolean) {
+    const inSection = catalog.filter((item) => item.section === name).map((item) => item.key);
+    const next = new Set(picked);
+    for (const key of inSection) {
+      if (on) next.add(key);
+      else next.delete(key);
+    }
+    const list = [...next];
+    setPicked(list);
+    savePicked(list);
+  }
+
+  function toggleApi(key: string, on: boolean) {
+    const next = new Set(picked);
+    if (on) next.add(key);
+    else next.delete(key);
+    const list = [...next];
+    setPicked(list);
+    savePicked(list);
+  }
 
   return (
-    <form action={action} className="grid gap-4">
+    <form
+      action={action}
+      className="grid gap-4"
+      onSubmit={() => {
+        if (pickTimer.current) clearTimeout(pickTimer.current);
+        pickGen.current += 1;
+      }}
+    >
       <input type="hidden" name="moduleId" value={mod.id} />
+      {catalog.length > 0 && (
+        <>
+          <input type="hidden" name="apiSelection" value="1" />
+          {picked.map((key) => (
+            <input key={key} type="hidden" name="apiPicked" value={key} />
+          ))}
+        </>
+      )}
       <input type="hidden" name="storyKey" value={submitted.storyKey} />
       <input type="hidden" name="story" value={submitted.story} />
       <input type="hidden" name="acceptanceCriteria" value={submitted.criteria} />
@@ -490,12 +630,130 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
         <fieldset className="grid gap-3 card p-4">
           <legend className="label px-1">API</legend>
           <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid content-start gap-2 rounded-lg border border-line p-3">
+              <p className="text-sm font-medium">Choose a collection</p>
+              <p className="text-xs leading-relaxed text-muted">A Postman collection or an OpenAPI file for the whole app.</p>
+              <label className={`btn btn-primary w-fit ${collection.busy ? "pointer-events-none opacity-60" : "cursor-pointer"}`}>
+                {collection.msg?.startsWith("Reading ") && fileName ? "Reading…" : "Choose file"}
+                <input
+                  type="file"
+                  accept=".json,.yaml,.yml,application/json,text/yaml,application/yaml"
+                  className="sr-only"
+                  disabled={collection.busy}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) void uploadCollection(file);
+                  }}
+                />
+              </label>
+              {fileName && <p className="text-sm">{fileName}</p>}
+            </div>
+            <div className="grid content-start gap-2 rounded-lg border border-line p-3">
+              <p className="text-sm font-medium">Paste a link</p>
+              <p className="text-xs leading-relaxed text-muted">The link is for Swagger, because Swagger does not give you a collection.</p>
+              <input
+                value={swaggerUrl}
+                onChange={(e) => setSwaggerUrl(e.target.value)}
+                className="field"
+                placeholder="https://cwc-api.appskeeper.in/swagger"
+                autoComplete="off"
+              />
+              <button type="button" className="btn w-fit" disabled={collection.busy} onClick={() => void uploadCollection()}>
+                {collection.msg === "Reading the Swagger link…" ? "Reading…" : "Read link"}
+              </button>
+            </div>
+          </div>
+          {collection.msg && (
+            <p role="status" className={`text-sm font-medium ${collection.ok === false ? "text-blocker" : collection.ok ? "text-ok" : "text-muted"}`}>
+              {collection.msg}
+            </p>
+          )}
+          {groups.length > 0 && (
+            <section className="grid gap-2">
+              <div>
+                <h3 className="text-sm font-medium">Choose modules</h3>
+                <p className="text-xs leading-relaxed text-muted">The read does not open every module. Choose the ones to preview.</p>
+              </div>
+              <div className="grid gap-1">
+                <button type="button" className="field flex items-center justify-between text-left" onClick={() => setModulesOpen((open) => !open)}>
+                  <span>{preview.length ? preview.join(", ") : "Choose modules"}</span>
+                  <span className="text-muted">{modulesOpen ? "▴" : "▾"}</span>
+                </button>
+                {modulesOpen && (
+                  <ul className="grid max-h-60 gap-1 overflow-y-auto rounded-lg border border-line p-2">
+                    {groups.map((group) => (
+                      <li key={group.name}>
+                        <label className="flex items-start gap-2 text-sm">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={previewSet.has(group.name)}
+                            onChange={() => togglePreview(group.name)}
+                          />
+                          <span>
+                            {group.name} <span className="text-muted">({group.items.length})</span>
+                          </span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          )}
+          {visibleGroups.length > 0 && (
+            <section className="grid gap-2">
+              <div>
+                <h3 className="text-sm font-medium">Choose APIs for this module</h3>
+                <p className="text-xs leading-relaxed text-muted">Tick a section to select every API under it, or tick APIs one by one. The API agent tests only what is ticked.</p>
+              </div>
+              <div className="grid max-h-[32rem] gap-4 overflow-y-auto rounded-lg border border-line p-3">
+                {visibleGroups.map((group) => {
+                  const count = group.items.filter((item) => pickedSet.has(item.key)).length;
+                  const all = count === group.items.length;
+                  return (
+                    <div key={group.name} className="grid gap-1">
+                      <label className="flex items-start gap-2 text-sm font-medium">
+                        <SectionCheck checked={all && count > 0} indeterminate={count > 0 && !all} disabled={collection.busy} onChange={(on) => toggleSection(group.name, on)} />
+                        <span>
+                          {group.name} <span className="font-normal text-muted">({group.items.length})</span>
+                        </span>
+                      </label>
+                      <ul className="grid gap-1 pl-6">
+                        {group.items.map((api) => (
+                          <li key={api.key}>
+                            <label className="flex items-start gap-2 text-sm">
+                              <input
+                                type="checkbox"
+                                className="mt-0.5"
+                                checked={pickedSet.has(api.key)}
+                                disabled={collection.busy}
+                                onChange={(e) => toggleApi(api.key, e.target.checked)}
+                              />
+                              <span className="flex flex-wrap items-baseline gap-2">
+                                <span className="font-mono text-xs text-muted">{api.method}</span>
+                                <span className="font-mono text-xs">{api.path}</span>
+                                {api.summary && <span className="text-muted">{api.summary}</span>}
+                              </span>
+                            </label>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2">
             <label className="grid gap-1 text-sm">
               Base URL (staging only)
               <input
                 id="apiBaseUrl"
                 name="apiBaseUrl"
-                defaultValue={mod.apiBaseUrl}
+                value={apiBaseUrl}
+                onChange={(e) => setApiBaseUrl(e.target.value)}
                 className="field"
                 placeholder="https://staging.example.com/api"
               />
@@ -512,10 +770,7 @@ export function InputsForm({ mod, builds, initial }: { mod: Inputs; builds: { an
               />
             </label>
           </div>
-          <label className="grid gap-1 text-sm">
-            OpenAPI / Swagger spec (JSON or YAML)
-            <textarea id="apiSpec" name="apiSpec" defaultValue={mod.apiSpec} rows={12} className="field" spellCheck={false} />
-          </label>
+          <textarea id="apiSpec" name="apiSpec" value={specText} readOnly className="sr-only" />
           <p className="text-xs text-muted">
             Use a staging environment and test credentials only. The API agent sends real requests to this URL.
           </p>

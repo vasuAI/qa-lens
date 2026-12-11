@@ -115,14 +115,16 @@ function mockCases(mod: ModuleInput, endpoints: Endpoint[]): GeneratedCase[] {
     });
   });
   for (const e of endpoints) {
-    for (const ex of e.examples) {
+    const examples = e.examples.length ? e.examples : [{ name: "default", value: undefined }];
+    for (const ex of examples) {
       const negative = /invalid|expired|missing|bad|wrong/i.test(ex.name);
+      const body = ex.value === undefined ? "" : JSON.stringify(ex.value);
       cases.push({
         title: `${e.method} ${e.path} with ${ex.name.replace(/_/g, " ")} input`,
         type: negative ? "NEGATIVE" : "POSITIVE",
         surface: "API",
         covers: "",
-        steps: [`Call ${e.method} ${e.path} with body ${JSON.stringify(ex.value)}`],
+        steps: [`Call ${e.method} ${e.path}${body ? ` with body ${body}` : ""}`],
         expected: negative
           ? `A 4xx response with a clear error (documented: ${e.documentedCodes.filter((c) => c >= 400).join(", ") || "4xx"})`
           : `A success response (${e.successCodes.join(", ") || "2xx"})`,
@@ -174,7 +176,8 @@ ${cases.map((c) => `${c.code}: ${c.title}\n  steps: ${c.steps.join(" / ")}\n  ex
 function mockPlan(cases: ApprovedCase[], endpoints: Endpoint[]): ApiCheck[] {
   const checks: ApiCheck[] = [];
   for (const e of endpoints) {
-    for (const ex of e.examples) {
+    const examples = e.examples.length ? e.examples : [{ name: "default", value: undefined }];
+    for (const ex of examples) {
       const label = `${e.method} ${e.path} with ${ex.name.replace(/_/g, " ")} input`;
       const tc = cases.find((c) => c.title === label);
       if (!tc) continue;
@@ -184,7 +187,7 @@ function mockPlan(cases: ApprovedCase[], endpoints: Endpoint[]): ApiCheck[] {
         caseCode: tc.code,
         method: e.method as ApiCheck["method"],
         path: e.path,
-        body: JSON.stringify(ex.value),
+        body: ex.value === undefined ? "" : JSON.stringify(ex.value),
         expectedStatus: negative ? (fourxx.length ? fourxx : [400, 422]) : e.successCodes.length ? e.successCodes : [200, 201],
         expectation: tc.expected,
       });
