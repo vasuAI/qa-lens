@@ -61,7 +61,7 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
   const denied = await notQa();
   if (denied) return denied;
   const id = str(fd, "moduleId");
-  const apiSpec = String(fd.get("apiSpec") ?? "");
+  let apiSpec = String(fd.get("apiSpec") ?? "");
   const apiBaseUrl = str(fd, "apiBaseUrl");
   const figmaUrl = str(fd, "figmaUrl");
   const webUrl = str(fd, "webUrl");
@@ -80,6 +80,28 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
         message:
           'Screen path needs a test account (login or go to a screen). Add email: and password: under Story & test data, then Save.',
       };
+    }
+    const saved = await db.module.findUnique({
+      where: { id },
+      select: { project: { select: { apiCollection: true } } },
+    });
+    if (fd.get("apiSelection") === "1" && saved?.project.apiCollection.trim()) {
+      try {
+        const collection = parseApiCollection(saved.project.apiCollection);
+        const known = new Set(catalogOf(collection.requests).map((request) => request.key));
+        const picked = [...new Set(fd.getAll("apiPicked").map((key) => String(key).trim()).filter((key) => known.has(key)))];
+        let current: string[] = [];
+        try {
+          current = parseSpec(apiSpec).map((endpoint) => requestKey(endpoint.method, endpoint.path)).filter((key) => known.has(key));
+        } catch {
+          current = [];
+        }
+        const same = picked.length === current.length && picked.every((key) => current.includes(key));
+        // The spec field can still hold the previous selection when Save is clicked before the tick is written.
+        if (!same) apiSpec = selectionSpec(collection.requests, picked);
+      } catch {
+        // Keep the spec already in the form when the stored collection cannot be read.
+      }
     }
     const endpoints = parseSpec(apiSpec);
     if (apiBaseUrl) new URL(apiBaseUrl);
