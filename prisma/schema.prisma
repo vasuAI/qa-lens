@@ -8,10 +8,12 @@ datasource db {
 }
 
 model Project {
-  id        String   @id @default(cuid())
-  name      String
-  createdAt DateTime @default(now())
-  modules   Module[]
+  id            String   @id @default(cuid())
+  name          String
+  // Full Postman collection or OpenAPI document for every API in the app.
+  apiCollection String   @default("")
+  createdAt     DateTime @default(now())
+  modules       Module[]
 }
 
 model Module {

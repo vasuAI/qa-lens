@@ -21,7 +21,9 @@ import {
   deleteModule,
 } from "@/app/actions";
 import { DeleteButton } from "@/app/delete-button";
+import { catalogOf, requestKey, tryParseApiCollection } from "@/lib/api-collection";
 import { jiraConfigured } from "@/lib/jira";
+import { parseSpec } from "@/lib/openapi";
 import { readStoryParts } from "@/lib/story-text";
 import { can, requireUser } from "@/lib/auth";
 import { AutoRefresh, InputsForm, JiraButton, RunCheck } from "./client";
@@ -60,6 +62,17 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
 
   const openIssues = mod.issues.filter((i) => i.status !== "FALSE_POSITIVE");
   const storyLead = readStoryParts({ story: mod.story, acceptanceCriteria: mod.acceptanceCriteria, testData: mod.testData }).story;
+  const savedCollection = tryParseApiCollection(mod.project.apiCollection);
+  const apiCatalog = savedCollection ? catalogOf(savedCollection.requests) : [];
+  let apiPicked: string[] = [];
+  try {
+    const known = new Set(apiCatalog.map((request) => request.key));
+    apiPicked = parseSpec(mod.apiSpec)
+      .map((endpoint) => requestKey(endpoint.method, endpoint.path))
+      .filter((key) => known.has(key));
+  } catch {
+    apiPicked = [];
+  }
   const fallbackTab: Tab = openIssues.length ? "issues" : mod.testCases.length ? "cases" : "inputs";
   const tab = (TABS.some((t) => t.key === one(sp.tab)) ? one(sp.tab) : fallbackTab) as Tab;
   const job = mod.jobs[0];
@@ -123,6 +136,8 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
           )}
           <InputsForm
             mod={mod}
+            catalog={apiCatalog}
+            picked={apiPicked}
             initial={one(sp.error) === "story" ? "story" : one(sp.in)}
             builds={{
               android: { name: mod.apkName, id: mod.apkPackage, version: mod.apkVersion, uploadedAt: mod.apkUploadedAt },

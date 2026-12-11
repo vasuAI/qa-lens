@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "Project" ADD COLUMN IF NOT EXISTS "apiCollection" TEXT NOT NULL DEFAULT '';
