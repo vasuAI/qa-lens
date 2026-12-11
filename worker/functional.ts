@@ -1,16 +1,21 @@
 /**
- * Functional tests for form screens found while exploring (login, forgot password, sign up…).
+ * Functional tests after explore / Screen path:
+ * 1) Screen suite — destination/target checks (reach, content, bounded probes, story/AC).
+ * 2) Form suite — validation / login / password when editable forms were found.
  *
- * Each test starts from a fresh app (data cleared), taps its way back to the form along the route
- * the explorer recorded, performs one scenario and checks what the app did: stayed and showed a
- * message, navigated, or did nothing. Only forms reached without typing a password are tested, so
- * nothing here changes data behind a login.
+ * Soft reopen when resetBetweenTests is false (path runs / Fresh install off).
  */
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Severity } from "@prisma/client";
 import { center, label, sleep, type MobileDevice, type UiNode } from "../src/lib/android";
-import { describeStep, EMAIL_HINT, PASSWORD_HINT, type PathStep } from "../src/lib/flow";
+import {
+  describeStep,
+  EMAIL_HINT,
+  functionalProbeIntents,
+  PASSWORD_HINT,
+  type PathStep,
+} from "../src/lib/flow";
 import { runPath } from "./mobile-path";
 
 export type FormScreen = {
@@ -19,6 +24,10 @@ export type FormScreen = {
   /** When set, `@path` replays only these steps (e.g. stop at an intermediate form on a longer path). */
   pathSteps?: PathStep[];
 };
+
+/** Path / explore destination — tested even when it has no form fields. */
+export type ScreenUnderTest = FormScreen;
+
 export type TestResult = {
   id: string;
   screen: string;
@@ -41,9 +50,7 @@ export type FunctionalFinding = {
 };
 
 type Ctx = {
-  /** QA's path to the module's screen, replayed for routes that start with "@path". */
   pathSteps: PathStep[];
-  /** Logs in with the test account on the current screen; used for routes with "@login". */
   login: () => Promise<{ ok: boolean; why?: string }>;
   device: MobileDevice;
   pkg: string;
@@ -53,22 +60,35 @@ type Ctx = {
   dangerous: RegExp;
   screenTitle: (nodes: UiNode[]) => string;
   note: (line: string) => Promise<void>;
-  /**
-   * When false, reopen the form without wiping app data (keep login). Used for Screen path runs and
-   * when Fresh install is unticked — one continuous run instead of reinstall mid-flow.
-   */
   resetBetweenTests?: boolean;
+  story?: string;
+  acceptanceCriteria?: string;
 };
 
-// Primary form actions: exact labels, or verb + rest ("Save …", "Update …").
 const SUBMIT =
   /^(log ?in|sign ?in|send( code| link| otp)?|get otp|submit|continue|next|register|sign ?up|create account|reset( password)?|verify|(save|update|done)\b.*)$/i;
-const WRONG_PASSWORD = "WrongPass9x"; // never a real password: adb input drops symbols anyway
+const WRONG_PASSWORD = "WrongPass9x";
 const BAD_EMAIL = "qa.test";
-// A message like "Saved" after bad input means the input was accepted, not rejected.
 const SUCCESS = /\b(saved|success(fully)?|updated|sent|submitted|thank you|done|added|applied)\b/i;
+const CONTENT_PROBE_BUDGET = 3;
+const FIELD_PROBE_BUDGET = 3;
 
-export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
+const fingerprint = (nodes: UiNode[]) =>
+  nodes
+    .filter((n) => !n.editable && (n.text || n.desc))
+    .map((n) => `${(n.text || n.desc).trim()}|${n.bounds[1]}`)
+    .sort()
+    .slice(0, 40)
+    .join("\n");
+
+const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+
+export async function runFunctionalTests(
+  input: { forms: FormScreen[]; screens: ScreenUnderTest[] } | FormScreen[],
+  ctx: Ctx,
+) {
+  const forms = Array.isArray(input) ? input : input.forms;
+  const screens = Array.isArray(input) ? [] : input.screens;
   const results: TestResult[] = [];
   const findings: FunctionalFinding[] = [];
   let shot = 0;
@@ -78,67 +98,7 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
     ? { email: fromData(/([\w.+-]+@[\w-]+\.[\w.]+)/), password: fromData(/password\s*[:=]\s*(\S+)/i) }
     : { email: undefined, password: undefined };
 
-  /** Fresh app and the route to the form; one retry, since a replayed login can fail on a slow screen. */
-  async function open(form: FormScreen): Promise<UiNode[] | null> {
-    return (await openOnce(form)) ?? (await openOnce(form));
-  }
-
-  /** Opens the form for one test, or records the test as skipped (never drops it silently). */
-  async function reopen(form: FormScreen, id: string, title: string) {
-    const nodes = await open(form);
-    if (!nodes) {
-      results.push({ id, screen: form.title, title, status: "SKIP", expected: "", actual: "Could not reach the screen again (the route or login did not replay)" });
-      await ctx.note(`Functional: "${title}" skipped; could not reach "${form.title}" again`);
-    }
-    return nodes;
-  }
-
-  async function openOnce(form: FormScreen): Promise<UiNode[] | null> {
-    const wipe = ctx.resetBetweenTests !== false;
-
-    // Already on this form (path one-pass) — test in place, no relaunch / reinstall.
-    {
-      const here = await stable();
-      if (ctx.screenTitle(here) === form.title && here.some((n) => n.editable)) return here;
-    }
-
-    if (wipe) {
-      await ctx.device.resetApp();
-      await ctx.device.launch();
-      await sleep(3000);
-    } else {
-      // Keep the live session: no data wipe, no cold start. Only relaunch if we left the app.
-      const fg = await ctx.device.foreground();
-      if (fg.pkg !== ctx.pkg) {
-        await ctx.device.launch();
-        await sleep(2000);
-      }
-    }
-
-    for (const step of form.route) {
-      if (step === "@login") {
-        if (!(await ctx.login()).ok) return null;
-        await sleep(1500);
-        continue;
-      }
-      if (step === "@path") {
-        const steps = form.pathSteps?.length ? form.pathSteps : ctx.pathSteps;
-        if (!(await runPath({ device: ctx.device, pkg: ctx.pkg, testData: ctx.testData }, steps)).ok) return null;
-        continue;
-      }
-      const nodes = await stable();
-      const target = nodes.find((n) => n.text === step || n.desc === step) ?? nodes.find((n) => label(n) === step);
-      if (!target) return null;
-      const [x, y] = center(target);
-      await ctx.device.tap(x, y);
-      await sleep(2000);
-    }
-    const nodes = await stable();
-    // Title match, or same form fields still present after a soft path replay.
-    if (ctx.screenTitle(nodes) === form.title) return nodes;
-    if (!wipe && nodes.some((n) => n.editable) && form.route.includes("@path")) return nodes;
-    return null;
-  }
+  const wipe = ctx.resetBetweenTests !== false;
 
   async function stable(): Promise<UiNode[]> {
     let prev = "";
@@ -158,6 +118,68 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
     return file;
   }
 
+  async function openOnce(screen: ScreenUnderTest, requireEditable: boolean): Promise<UiNode[] | null> {
+    {
+      const here = await stable();
+      if (ctx.screenTitle(here) === screen.title && (!requireEditable || here.some((n) => n.editable))) return here;
+    }
+
+    if (wipe) {
+      await ctx.device.resetApp();
+      await ctx.device.launch();
+      await sleep(3000);
+    } else {
+      const fg = await ctx.device.foreground();
+      if (fg.pkg !== ctx.pkg) {
+        await ctx.device.launch();
+        await sleep(2000);
+      }
+    }
+
+    for (const step of screen.route) {
+      if (step === "@login") {
+        if (!(await ctx.login()).ok) return null;
+        await sleep(1500);
+        continue;
+      }
+      if (step === "@path") {
+        const steps = screen.pathSteps?.length ? screen.pathSteps : ctx.pathSteps;
+        if (!(await runPath({ device: ctx.device, pkg: ctx.pkg, testData: ctx.testData }, steps)).ok) return null;
+        continue;
+      }
+      const nodes = await stable();
+      const target = nodes.find((n) => n.text === step || n.desc === step) ?? nodes.find((n) => label(n) === step);
+      if (!target) return null;
+      const [x, y] = center(target);
+      await ctx.device.tap(x, y);
+      await sleep(2000);
+    }
+    const nodes = await stable();
+    if (ctx.screenTitle(nodes) === screen.title) return nodes;
+    if (!wipe && screen.route.includes("@path")) return nodes;
+    return null;
+  }
+
+  async function open(screen: ScreenUnderTest, requireEditable = false): Promise<UiNode[] | null> {
+    return (await openOnce(screen, requireEditable)) ?? (await openOnce(screen, requireEditable));
+  }
+
+  async function reopen(screen: ScreenUnderTest, id: string, title: string, requireEditable = true) {
+    const nodes = await open(screen, requireEditable);
+    if (!nodes) {
+      results.push({
+        id,
+        screen: screen.title,
+        title,
+        status: "SKIP",
+        expected: "",
+        actual: "Could not reach the screen again (the route or login did not replay)",
+      });
+      await ctx.note(`Functional: "${title}" skipped; could not reach "${screen.title}" again`);
+    }
+    return nodes;
+  }
+
   async function typeInto(field: UiNode, value: string) {
     const [x, y] = center(field);
     await ctx.device.tap(x, y);
@@ -167,7 +189,6 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
     await sleep(600);
   }
 
-  /** After a submit: wait for the app to react; report navigation and newly shown texts. */
   async function reaction(form: FormScreen, before: UiNode[]) {
     const known = new Set(before.map((n) => n.text.trim()));
     for (let i = 0; i < 5; i++) {
@@ -188,13 +209,9 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
         .filter((o) => !o.editable && o.text && o.bounds[3] <= n.bounds[1] + 4 && n.bounds[1] - o.bounds[3] < 120)
         .sort((a, b) => b.bounds[3] - a.bounds[3])[0]?.text.toLowerCase() ?? "";
     const email = edits.find((n) => !n.password && (EMAIL_HINT.test(hint(n)) || EMAIL_HINT.test(labelAbove(n))));
-    // A heading like "Reset password" above an email field does not make it a password field.
     const pwLabel = (n: UiNode) => /^(new |confirm |current )?password\b|^pin\b/.test(labelAbove(n));
     const password = edits.find((n) => n.password || (n !== email && (PASSWORD_HINT.test(hint(n)) || pwLabel(n))));
     const lowest = Math.max(0, ...edits.map((n) => n.bounds[3]));
-    // The button is below the fields and tappable; a heading with the same words is not it.
-    // Several can match ("Register" and a small "Already have an account? Login" link): the form's own button
-    // is the biggest one, even while it is disabled until the form is valid.
     const named = (n: UiNode) => !n.editable && SUBMIT.test((n.text || n.desc).trim());
     const area = (n: UiNode) => (n.bounds[2] - n.bounds[0]) * (n.bounds[3] - n.bounds[1]);
     const biggest = (list: UiNode[]) => list.sort((x, y) => area(y) - area(x))[0];
@@ -202,7 +219,7 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
       biggest(nodes.filter((n) => named(n) && (n.clickable || !n.enabled) && n.bounds[1] >= lowest)) ??
       biggest(nodes.filter((n) => named(n) && n.bounds[1] >= lowest)) ??
       nodes.find((n) => named(n) && n.clickable);
-    return { edits, email, password, submit };
+    return { edits, email, password, submit, labelAbove };
   }
 
   const record = (r: TestResult, fail?: Omit<FunctionalFinding, "path" | "stepFile" | "expected" | "actual" | "title">, steps: string[] = []) => {
@@ -219,12 +236,332 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
     }
   };
 
+  const routeStepsFor = (screen: ScreenUnderTest) => [
+    wipe ? "Install the build and open the app" : "Continue in the open app (keep login / data)",
+    ...screen.route.flatMap((s) =>
+      s === "@login"
+        ? ["Log in with the test account"]
+        : s === "@path"
+          ? (screen.pathSteps?.length ? screen.pathSteps : ctx.pathSteps).map(describeStep)
+          : [`Tap "${s}"`],
+    ),
+  ];
+
+  function contentCandidates(nodes: UiNode[]) {
+    const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+    const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
+    return nodes
+      .filter((n) => {
+        if (!n.clickable || n.editable) return false;
+        const lab = (n.text || n.desc || "").trim();
+        if (ctx.dangerous.test(`${n.text} ${n.desc} ${n.id}`)) return false;
+        if (SUBMIT.test(lab)) return false;
+        const h = n.bounds[3] - n.bounds[1];
+        const w = n.bounds[2] - n.bounds[0];
+        if (w < 40 || h < 28) return false;
+        // Skip bottom tab bar.
+        if (n.bounds[1] > maxY * 0.78 && h < maxY * 0.18) return false;
+        // Prefer mid-screen content tiles / rows (not tiny icons in the corner).
+        if (n.bounds[1] < maxY * 0.08 && w < maxX * 0.35) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const area = (n: UiNode) => (n.bounds[2] - n.bounds[0]) * (n.bounds[3] - n.bounds[1]);
+        return area(b) - area(a) || a.bounds[1] - b.bounds[1];
+      });
+  }
+
+  function findLabel(nodes: UiNode[], want: string) {
+    const w = norm(want);
+    if (!w) return undefined;
+    return (
+      nodes.find((n) => norm(n.text) === w || norm(n.desc) === w) ??
+      nodes.find((n) => norm(n.text).includes(w) || norm(n.desc).includes(w) || norm(label(n)).includes(w))
+    );
+  }
+
+  // ----- Screen suite (always when screens provided) -----
+  for (const screen of screens) {
+    const routeSteps = routeStepsFor(screen);
+    await ctx.note(`Functional: screen checks on "${screen.title}"`);
+    const first = await open(screen, false);
+    if (!first) {
+      record(
+        {
+          id: "screen-reach",
+          screen: screen.title,
+          title: "Reach screen for checks",
+          status: "FAIL",
+          expected: "Open the destination screen again",
+          actual: "Could not reach the screen (the route or login did not replay)",
+        },
+        { severity: "CRITICAL", category: "Functional", confidence: 90, reasoning: "Replayed the Screen path / explore route to the destination." },
+        routeSteps,
+      );
+      continue;
+    }
+
+    {
+      const file = await snap();
+      const fg = await ctx.device.foreground();
+      const alive = fg.pkg === ctx.pkg;
+      record(
+        {
+          id: "screen-alive",
+          screen: screen.title,
+          title: "App stays open on the destination",
+          status: alive ? "PASS" : "FAIL",
+          expected: "The app process stays in the foreground",
+          actual: alive ? `Foreground ${fg.pkg}` : `Left the app (${fg.pkg || "unknown"})`,
+          file,
+        },
+        { severity: "BLOCKER", category: "Crash", confidence: 90, reasoning: "Checked the foreground package after opening the destination." },
+        routeSteps,
+      );
+      if (!alive) continue;
+    }
+
+    {
+      const content = first.filter((n) => (n.text || n.desc || n.editable || n.clickable) && n.bounds[2] > n.bounds[0]);
+      const file = await snap();
+      const ok = content.length >= 3;
+      record(
+        {
+          id: "screen-content",
+          screen: screen.title,
+          title: "Destination shows primary content",
+          status: ok ? "PASS" : "FAIL",
+          expected: "Visible labels or controls on the screen (not an empty shell)",
+          actual: ok ? `${content.length} accessible elements` : `Only ${content.length} accessible element(s)`,
+          file,
+        },
+        { severity: "MAJOR", category: "Functional", confidence: 75, reasoning: "Counted accessible nodes on the destination screen." },
+        routeSteps,
+      );
+    }
+
+    // Bounded one-level content probes (cards / tiles / rows).
+    {
+      let probed = 0;
+      const triedLabs = new Set<string>();
+      for (let i = 1; i <= CONTENT_PROBE_BUDGET; i++) {
+        const nodes = (await open(screen, false)) ?? (await stable());
+        const baseFp = fingerprint(nodes);
+        const baseTitle = ctx.screenTitle(nodes);
+        const pick = contentCandidates(nodes).find((n) => {
+          const lab = norm(n.text || n.desc || label(n));
+          return lab && !triedLabs.has(lab);
+        });
+        if (!pick) {
+          if (!probed) {
+            results.push({
+              id: "screen-probe",
+              screen: screen.title,
+              title: "Open a content item from the destination",
+              status: "SKIP",
+              expected: "A safe content control to tap",
+              actual: "No suitable content tiles/rows found on this screen",
+            });
+          }
+          break;
+        }
+        probed += 1;
+        const lab = (pick.text || pick.desc || label(pick)).trim().slice(0, 40) || `item ${i}`;
+        triedLabs.add(norm(lab));
+        const beforeFp = fingerprint(nodes);
+        const beforeTitle = ctx.screenTitle(nodes);
+        const [x, y] = center(pick);
+        await ctx.device.tap(x, y);
+        await sleep(2000);
+        const after = await stable();
+        const fg = await ctx.device.foreground();
+        const stillApp = fg.pkg === ctx.pkg;
+        const changed = fingerprint(after) !== beforeFp || ctx.screenTitle(after) !== beforeTitle;
+        const file = await snap();
+        if (!stillApp) {
+          record(
+            {
+              id: `screen-probe-${i}`,
+              screen: screen.title,
+              title: `Content item opens safely ("${lab}")`,
+              status: "FAIL",
+              expected: "Stay in the app after tapping content",
+              actual: `Left the app (${fg.pkg || "unknown"})`,
+              file,
+            },
+            { severity: "BLOCKER", category: "Crash", confidence: 85, reasoning: "Tapped a content control on the destination." },
+            [...routeSteps, `Tap "${lab}"`],
+          );
+          await ctx.device.launch();
+          await sleep(2000);
+          await open(screen, false);
+          continue;
+        }
+        record(
+          {
+            id: `screen-probe-${i}`,
+            screen: screen.title,
+            title: `Content item responds ("${lab}")`,
+            status: changed ? "PASS" : "FAIL",
+            expected: "Tap changes the screen or reveals new content",
+            actual: changed ? `Opened "${ctx.screenTitle(after)}"` : "No visible change after the tap",
+            file,
+          },
+          { severity: "MAJOR", category: "Functional", confidence: 70, reasoning: "Compared UI fingerprint before and after a bounded content tap." },
+          [...routeSteps, `Tap "${lab}"`],
+        );
+        await ctx.device.back();
+        await sleep(1500);
+        const back = await stable();
+        const backOk = fingerprint(back) === baseFp || ctx.screenTitle(back) === baseTitle || ctx.screenTitle(back) === screen.title;
+        const file2 = await snap();
+        record(
+          {
+            id: `screen-probe-back-${i}`,
+            screen: screen.title,
+            title: `Back returns from "${lab}"`,
+            status: backOk ? "PASS" : "FAIL",
+            expected: "Back returns to the destination (or a stable parent)",
+            actual: backOk ? `Back on "${ctx.screenTitle(back)}"` : `Ended on "${ctx.screenTitle(back)}"`,
+            file: file2,
+          },
+          { severity: "MINOR", category: "Functional", confidence: 65, reasoning: "Pressed Back after a content probe." },
+          [...routeSteps, `Tap "${lab}"`, "Go back"],
+        );
+        if (!backOk) await open(screen, false);
+      }
+    }
+
+    // Switches / segments — respond without killing the app.
+    {
+      const nodes = (await open(screen, false)) ?? (await stable());
+      const toggles = nodes.filter(
+        (n) =>
+          n.clickable &&
+          !n.editable &&
+          /switch|toggle|segment|XCUIElementTypeSwitch|Switch|CheckBox/i.test(`${n.cls} ${n.id} ${n.text} ${n.desc}`) &&
+          !ctx.dangerous.test(`${n.text} ${n.desc} ${n.id}`),
+      );
+      if (!toggles.length) {
+        results.push({
+          id: "screen-toggle",
+          screen: screen.title,
+          title: "Toggle / switch responds",
+          status: "SKIP",
+          expected: "A switch or segment on the screen",
+          actual: "No switch/segment found",
+        });
+      } else {
+        const t = toggles[0];
+        const lab = (t.text || t.desc || "toggle").trim().slice(0, 40);
+        const [x, y] = center(t);
+        await ctx.device.tap(x, y);
+        await sleep(1000);
+        const fg = await ctx.device.foreground();
+        const file = await snap();
+        const ok = fg.pkg === ctx.pkg;
+        record(
+          {
+            id: "screen-toggle",
+            screen: screen.title,
+            title: `Toggle responds ("${lab}")`,
+            status: ok ? "PASS" : "FAIL",
+            expected: "Toggle can be tapped without leaving the app",
+            actual: ok ? "App stayed open" : `Left the app (${fg.pkg || "unknown"})`,
+            file,
+          },
+          { severity: "MAJOR", category: "Functional", confidence: 70, reasoning: "Tapped the first switch/segment on the destination." },
+          [...routeSteps, `Tap toggle "${lab}"`],
+        );
+      }
+    }
+
+    // Story / AC preferred probes (extras — never replace generics).
+    const intents = functionalProbeIntents(ctx.story ?? "", ctx.acceptanceCriteria ?? "");
+    if (intents.length) {
+      await ctx.note(`Functional: ${intents.length} story/AC probe(s) preferred on "${screen.title}"`);
+      const nodes = (await open(screen, false)) ?? (await stable());
+      let n = 0;
+      for (const intent of intents.slice(0, 8)) {
+        n += 1;
+        const hit = findLabel(nodes, intent.text);
+        if (intent.kind === "see" || intent.kind === "keyword") {
+          const file = await snap();
+          record(
+            {
+              id: `story-see-${n}`,
+              screen: screen.title,
+              title: `Story point visible ("${intent.text}")`,
+              status: hit ? "PASS" : "SKIP",
+              expected: `Label or control mentioning "${intent.text}" on or near the destination`,
+              actual: hit ? "Found on screen" : "Not found on this screen (skipped)",
+              file,
+            },
+            undefined,
+            routeSteps,
+          );
+          continue;
+        }
+        // tap intent
+        if (!hit || !hit.clickable) {
+          results.push({
+            id: `story-tap-${n}`,
+            screen: screen.title,
+            title: `Story tap ("${intent.text}")`,
+            status: "SKIP",
+            expected: `A tappable control for "${intent.text}"`,
+            actual: hit ? "Found but not tappable" : "Not found on this screen",
+          });
+          continue;
+        }
+        if (ctx.dangerous.test(`${hit.text} ${hit.desc} ${hit.id}`)) {
+          results.push({
+            id: `story-tap-${n}`,
+            screen: screen.title,
+            title: `Story tap ("${intent.text}")`,
+            status: "SKIP",
+            expected: "Safe control to tap",
+            actual: "Matched a dangerous action — not tapped",
+          });
+          continue;
+        }
+        const beforeFp = fingerprint(nodes);
+        const [x, y] = center(hit);
+        await ctx.device.tap(x, y);
+        await sleep(2000);
+        const after = await stable();
+        const fg = await ctx.device.foreground();
+        const file = await snap();
+        const ok = fg.pkg === ctx.pkg && (fingerprint(after) !== beforeFp || ctx.screenTitle(after) !== ctx.screenTitle(nodes));
+        record(
+          {
+            id: `story-tap-${n}`,
+            screen: screen.title,
+            title: `Story tap responds ("${intent.text}")`,
+            status: fg.pkg !== ctx.pkg ? "FAIL" : ok ? "PASS" : "FAIL",
+            expected: "Tap follows the story point without leaving the app",
+            actual:
+              fg.pkg !== ctx.pkg
+                ? `Left the app (${fg.pkg || "unknown"})`
+                : ok
+                  ? `Opened "${ctx.screenTitle(after)}"`
+                  : "No visible change after the tap",
+            file,
+          },
+          { severity: "MAJOR", category: "Functional", confidence: 70, reasoning: "Story/AC preferred probe on the destination." },
+          [...routeSteps, `Tap "${intent.text}" (from story/AC)`],
+        );
+        await ctx.device.back();
+        await sleep(1200);
+        if (ctx.screenTitle(await stable()) !== screen.title) await open(screen, false);
+      }
+    }
+  }
+
+  // ----- Form suite -----
   for (const form of forms) {
-    const routeSteps = [
-      ctx.resetBetweenTests === false ? "Continue in the open app (keep login / data)" : "Install the build and open the app",
-      ...form.route.flatMap((s) => (s === "@login" ? ["Log in with the test account"] : s === "@path" ? (form.pathSteps?.length ? form.pathSteps : ctx.pathSteps).map(describeStep) : [`Tap "${s}"`])),
-    ];
-    const first = await open(form);
+    const routeSteps = routeStepsFor(form);
+    const first = await open(form, true);
     if (!first) {
       results.push({
         id: "reach",
@@ -263,10 +600,60 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
       continue;
     }
     const submitLabel = (f.submit.text || f.submit.desc || label(f.submit)).trim();
-    const risky = ctx.dangerous.test(submitLabel); // e.g. Register: only the empty-form check
-    await ctx.note(`Functional: testing "${form.title}" (${f.edits.length} field(s), button "${submitLabel}")`);
+    const risky = ctx.dangerous.test(submitLabel);
+    await ctx.note(`Functional: testing form "${form.title}" (${f.edits.length} field(s), button "${submitLabel}")`);
 
-    // 1. Password is masked
+    // Non-password fields accept input (name, DOB-like, etc.).
+    {
+      const nodes = await reopen(form, "field-input", "Editable fields accept input");
+      if (nodes) {
+        const g = fields(nodes);
+        const targets = g.edits.filter((e) => !e.password && e !== g.email).slice(0, FIELD_PROBE_BUDGET);
+        // Prefer email field probe too when present (type a plausible local value without submitting).
+        const withEmail = g.email && !targets.includes(g.email) ? [g.email, ...targets].slice(0, FIELD_PROBE_BUDGET) : targets.length ? targets : g.edits.filter((e) => !e.password).slice(0, FIELD_PROBE_BUDGET);
+        if (!withEmail.length) {
+          results.push({
+            id: "field-input",
+            screen: form.title,
+            title: "Editable fields accept input",
+            status: "SKIP",
+            expected: "A non-password field to type into",
+            actual: "Only password fields on this form",
+          });
+        } else {
+          let i = 0;
+          for (const field of withEmail) {
+            i += 1;
+            const again = i === 1 ? nodes : (await reopen(form, `field-input-${i}`, "Editable fields accept input"));
+            if (!again) continue;
+            const live = fields(again).edits.find((e) => Math.abs(e.bounds[1] - field.bounds[1]) < 8 && Math.abs(e.bounds[0] - field.bounds[0]) < 8) ?? fields(again).edits.filter((e) => !e.password)[i - 1];
+            if (!live) continue;
+            const looksEmail = EMAIL_HINT.test(`${live.text} ${live.desc} ${live.id} ${g.labelAbove(live)}`);
+            const sample = looksEmail ? "qa.field@example.com" : `QA${Date.now() % 10000}`;
+            const before = live.text;
+            await typeInto(live, sample);
+            const after = fields(await stable()).edits.find((e) => Math.abs(e.bounds[1] - live.bounds[1]) < 12) ?? fields(await stable()).edits[i - 1];
+            const accepted = !!after && (after.text.includes(sample.slice(0, 4)) || after.text !== before);
+            const file = await snap();
+            const caption = (g.labelAbove(live) || label(live) || `field ${i}`).slice(0, 40);
+            record(
+              {
+                id: `field-input-${i}`,
+                screen: form.title,
+                title: `Field accepts input ("${caption}")`,
+                status: accepted ? "PASS" : "FAIL",
+                expected: "Typing updates the field value",
+                actual: accepted ? `Value updated` : `Field stayed "${(after?.text || before || "").slice(0, 40)}"`,
+                file,
+              },
+              { severity: "MAJOR", category: "Functional", confidence: 70, reasoning: "Typed a sample value into a non-password field and re-read the UI tree." },
+              [...routeSteps, `Type into "${caption}"`],
+            );
+          }
+        }
+      }
+    }
+
     if (f.password) {
       await typeInto(f.password, "Abc12345");
       const now = await stable();
@@ -287,7 +674,6 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
         [...routeSteps, 'Type "Abc12345" into the password field'],
       );
 
-      // 2. Show/hide password toggle (an unlabelled tappable element inside or next to the field)
       if (p) {
         const icon = now.find(
           (n) =>
@@ -330,7 +716,6 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
       }
     }
 
-    // 3. Empty form
     {
       const nodes = await reopen(form, "empty", "Empty form shows a validation message");
       if (nodes) {
@@ -363,7 +748,6 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
       }
     }
 
-    // 4. Invalid email format
     if (f.email && !risky) {
       const nodes = await reopen(form, "bad-email", "Invalid email format is rejected");
       if (nodes) {
@@ -405,7 +789,6 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
       }
     }
 
-    // 5. Wrong password (login forms)
     if (f.email && f.password && !risky) {
       const nodes = await reopen(form, "wrong-password", "Wrong password shows an error");
       if (nodes) {
@@ -444,7 +827,6 @@ export async function runFunctionalTests(forms: FormScreen[], ctx: Ctx) {
       }
     }
 
-    // 6. Valid login with the test account (only when the run allows it)
     if (f.email && f.password && !risky && account.email && account.password) {
       const nodes = await reopen(form, "valid-login", "Login works with the test account");
       if (nodes) {

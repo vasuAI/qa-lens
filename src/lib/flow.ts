@@ -145,6 +145,40 @@ export function storyKeywords(story: string, criteria: string): string[] {
   return [...new Set([...quoted, ...ranked])].slice(0, 15);
 }
 
+/** Actionable functional probes preferred from story / acceptance criteria (rule-based, no AI). */
+export type FunctionalProbeIntent = { kind: "see" | "tap" | "keyword"; text: string };
+
+export function functionalProbeIntents(story: string, criteria: string): FunctionalProbeIntent[] {
+  const text = `${story}\n${criteria}`.trim();
+  if (!text) return [];
+  const out: FunctionalProbeIntent[] = [];
+  const push = (kind: FunctionalProbeIntent["kind"], raw: string) => {
+    const t = raw.replace(/\s+/g, " ").trim();
+    if (t.length < 3 || t.length > 48) return;
+    if (STOP.has(t.toLowerCase())) return;
+    out.push({ kind, text: t });
+  };
+  for (const m of text.matchAll(/["“']([^"”']{3,40})["”']/g)) push("see", m[1]);
+  for (const line of text.split(/\n+/)) {
+    const t = line.replace(/^\s*[-*•\d.)]+\s*/, "").trim();
+    if (!t || t.length < 8) continue;
+    let m: RegExpMatchArray | null;
+    if ((m = t.match(/\b(?:tap|click|open|select|press)\s+(?:on\s+|the\s+)?["“']?([^"”'.]{3,40})["”']?/i))) {
+      push("tap", m[1]);
+    } else if ((m = t.match(/\b(?:see|show|shows|display|displays|view|views)\s+(?:the\s+)?["“']?([^"”'.]{3,40})["”']?/i))) {
+      push("see", m[1]);
+    }
+  }
+  for (const k of storyKeywords(story, criteria).slice(0, 8)) push("keyword", k);
+  const seen = new Set<string>();
+  return out.filter((i) => {
+    const key = `${i.kind}:${i.text.toLowerCase()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 12);
+}
+
 /** How many keywords a label or a screen's texts contain (whole-word, simple plural tolerant). */
 export function keywordHits(text: string, keywords: string[]) {
   const t = ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;

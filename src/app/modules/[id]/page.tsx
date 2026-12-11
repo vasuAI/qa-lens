@@ -397,7 +397,7 @@ function RunPanel({
             "Functional testing",
             true,
             false,
-            "Form checks (empty fields, wrong password, masking) on screens from explore or Screen path. Same session when path is set or Fresh install is off — no mid-run wipe.",
+            "Screen probes on the path/target (content, navigation) plus form checks. Story/AC points preferred when present. Same session when path is set or Fresh install is off.",
           )}
           <button className="btn" disabled={!apk || busy(...BUSY.Mobile)}>
             {busy(...BUSY.Mobile) ? "Running…" : "Run Android agent"}
@@ -427,7 +427,7 @@ function RunPanel({
             "Functional testing",
             true,
             false,
-            "Form checks (empty fields, wrong password, masking) on screens from explore or Screen path. Same session when path is set or Fresh install is off — no mid-run wipe.",
+            "Screen probes on the path/target (content, navigation) plus form checks. Story/AC points preferred when present. Same session when path is set or Fresh install is off.",
           )}
           <button className="btn" disabled={!ios || busy(...BUSY.iOS)}>
             {busy(...BUSY.iOS) ? "Running…" : "Run iOS agent"}
