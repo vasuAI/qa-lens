@@ -189,22 +189,36 @@ function labelOf(n: UiNode) {
   return (n.text || n.desc).trim();
 }
 
+/** Bottom tab dock only — not mid/lower content sections (e.g. a "Learning Lounge" band above tabs). */
 function inTabBar(n: UiNode, maxY: number) {
   const h = n.bounds[3] - n.bounds[1];
-  return n.bounds[1] > maxY * 0.72 && h < maxY * 0.22;
+  return n.bounds[1] > maxY * 0.84 && h < maxY * 0.16;
 }
 
+const softNorm = (s: string) =>
+  norm(s)
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
 function labelMatches(label: string, destination: string) {
-  const t = norm(label);
-  const want = norm(destination);
+  const t = softNorm(label);
+  const want = softNorm(destination);
   if (!t || !want) return false;
   return t === want || t.includes(want) || (want.length >= 4 && t.length >= 4 && want.includes(t));
 }
 
+/** Match path text against text, content-desc, or resource id. */
+function nodeMatchesName(n: UiNode, destination: string) {
+  const idTail = n.id.includes("/") ? n.id.split("/").pop() || "" : n.id;
+  return [n.text, n.desc, idTail].some((s) => labelMatches(s, destination));
+}
+
 /**
  * True when we are *on* the destination screen — not when its name only appears as a bottom-tab
- * label (those stay visible on every tab), and not when it is still only a tappable menu/list row
- * we still need to open (e.g. a settings list row with the same title).
+ * label, and not when it is still only a tappable menu/list row we need to open.
+ * Section headings that are already visible count as reached for `go to` (stay outside).
+ * Use `go into` to drill into cards under a section.
  */
 function reachedDestination(nodes: UiNode[], text: string) {
   const want = norm(text);
@@ -214,7 +228,7 @@ function reachedDestination(nodes: UiNode[], text: string) {
   // Clickable menu / match row with this label = gateway, not arrival.
   const stillToOpen = nodes.some((n) => {
     if (!n.clickable || n.editable || inTabBar(n, maxY)) return false;
-    if (!labelMatches(labelOf(n), text)) return false;
+    if (!nodeMatchesName(n, text)) return false;
     const kind = classifyNav(n, maxX, maxY, text);
     return kind === "menu" || kind === "match";
   });
@@ -226,13 +240,101 @@ function reachedDestination(nodes: UiNode[], text: string) {
         const kind = classifyNav(n, maxX, maxY, text);
         if (kind === "menu" || kind === "match" || kind === "tab") return false;
       }
-      return labelMatches(labelOf(n), text);
+      return nodeMatchesName(n, text);
     })
   ) {
     return true;
   }
   // "go to Edit X" when the app edits X in place on the X screen (no separate Edit row).
   return actionOnHubArrival(nodes, text);
+}
+
+/** Area of a node in px². */
+const areaOf = (n: UiNode) => Math.max(0, (n.bounds[2] - n.bounds[0]) * (n.bounds[3] - n.bounds[1]));
+
+/** Next short section-style heading below `header` — bounds the cards that belong to this section. */
+function nextSectionTop(nodes: UiNode[], header: UiNode, maxY: number) {
+  const tops = nodes
+    .filter((n) => {
+      if (n === header || n.editable || inTabBar(n, maxY)) return false;
+      const lab = labelOf(n);
+      if (!lab || lab.length < 3 || lab.length > 48) return false;
+      const h = n.bounds[3] - n.bounds[1];
+      if (h > 72 || h < 14) return false;
+      if (n.bounds[1] <= header.bounds[3] + 8) return false;
+      // Prefer non-clickable / static titles as section separators.
+      if (n.clickable && areaOf(n) > 40_000) return false;
+      return true;
+    })
+    .map((n) => n.bounds[1])
+    .sort((a, b) => a - b);
+  return tops[0] ?? maxY * 0.78;
+}
+
+/**
+ * Content under a section heading. Layout-only — no product names.
+ * Includes logo-only / image carousel cards (weak or empty labels) by size + position.
+ */
+function cardsUnderSection(nodes: UiNode[], header: UiNode, tried: Set<string>): UiNode[] {
+  const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+  const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
+  const bottom = nextSectionTop(nodes, header, maxY);
+  const skipChrome =
+    /^(see all|view all|show all|more|less|today|yesterday|tomorrow|\d{1,2}|am|pm|home|logs|insights)$/i;
+  return nodes
+    .filter((n) => {
+      if (n === header || n.editable || tried.has(navKey(n))) return false;
+      if (DANGEROUS_NAV.test(`${n.text} ${n.desc} ${n.id}`)) return false;
+      if (FORM_ACTION_RE.test(labelOf(n))) return false;
+      if (inTabBar(n, maxY)) return false;
+      if (n.bounds[1] < header.bounds[3] - 8) return false;
+      if (n.bounds[1] >= bottom - 4) return false;
+      if (nodeMatchesName(n, labelOf(header))) return false;
+      const lab = labelOf(n);
+      if (lab && skipChrome.test(lab.trim())) return false;
+      if (lab && /^\d{1,2}$/.test(lab.trim())) return false;
+      const h = n.bounds[3] - n.bounds[1];
+      const w = n.bounds[2] - n.bounds[0];
+      if (w < 56 || h < 40) return false;
+      if (h > maxY * 0.5) return false;
+      // Named / clickable controls.
+      if (n.clickable && (lab.length >= 2 || w >= maxX * 0.28)) return true;
+      // iOS RN: labelled StaticText / Other row.
+      if (/StaticText|TextView|Cell|Button|Other/i.test(n.cls) && lab.length >= 4 && w >= Math.min(100, maxX * 0.3)) {
+        return true;
+      }
+      // Logo-only carousel cards: large Image/Other tile under the section (tap by coordinates).
+      if (/Image|Other|Cell|Button/i.test(n.cls) && w >= maxX * 0.28 && h >= 56) return true;
+      return false;
+    })
+    .sort((a, b) => {
+      const c = Number(b.clickable) - Number(a.clickable);
+      if (c) return c;
+      return areaOf(b) - areaOf(a) || a.bounds[1] - b.bounds[1];
+    });
+}
+
+/**
+ * A destination label that is a section heading on a larger hub screen, with enterable
+ * content underneath. Layout-only — no product section names.
+ */
+function sectionToEnter(nodes: UiNode[], text: string, tried: Set<string>): { header: UiNode; entry: UiNode } | undefined {
+  const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+  const headers = nodes.filter((n) => {
+    if (n.editable || inTabBar(n, maxY)) return false;
+    if (!nodeMatchesName(n, text)) return false;
+    const h = n.bounds[3] - n.bounds[1];
+    // Titles / section labels are short strips, not tall cards.
+    if (h > 140) return false;
+    return true;
+  });
+  // Prefer the lowest matching header on a hub (section band) over a top nav title.
+  headers.sort((a, b) => b.bounds[1] - a.bounds[1]);
+  for (const header of headers) {
+    const entries = cardsUnderSection(nodes, header, tried);
+    if (entries[0]) return { header, entry: entries[0] };
+  }
+  return undefined;
 }
 
 /**
@@ -586,6 +688,100 @@ async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true } | { o
   };
 }
 
+function findSectionHeader(nodes: UiNode[], text: string): UiNode | undefined {
+  const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+  const headers = nodes.filter((n) => {
+    if (n.editable || inTabBar(n, maxY)) return false;
+    if (!nodeMatchesName(n, text)) return false;
+    const h = n.bounds[3] - n.bounds[1];
+    return h <= 140;
+  });
+  // Prefer lower on-page section bands over a top title.
+  headers.sort((a, b) => b.bounds[1] - a.bounds[1]);
+  return headers[0];
+}
+
+/** Soft scroll up the content area (screenshot pixels) — used only to reveal an off-screen section. */
+async function scrollContentUp(c: PathCtx, nodes: UiNode[]) {
+  const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
+  const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+  const x = Math.round(maxX / 2);
+  await c.device.swipe(x, Math.round(maxY * 0.68), x, Math.round(maxY * 0.38), 350);
+  await sleep(900);
+}
+
+/**
+ * Explicit inside: open a content card under a section/area label (layout-based).
+ * Does not run on `go to` — only when the path says go into / enter.
+ * Generic: no card title required — taps the largest safe tile under the section.
+ */
+async function enterSection(c: PathCtx, text: string): Promise<{ ok: true } | { ok: false; why: string }> {
+  const tried = new Set<string>();
+
+  let nodes = await stable(c);
+  let header = findSectionHeader(nodes, text);
+
+  // Section may sit below the fold — soft-scroll a few times before leaving this screen.
+  for (let s = 0; !header && s < 3; s++) {
+    await scrollContentUp(c, nodes);
+    nodes = await stable(c);
+    header = findSectionHeader(nodes, text);
+  }
+
+  if (!header) {
+    // Only then navigate (e.g. path is solely `go into` from another tab).
+    const at = await reachScreen(c, text);
+    if (!at.ok) return at;
+    nodes = await stable(c);
+    header = findSectionHeader(nodes, text);
+    for (let s = 0; !header && s < 2; s++) {
+      await scrollContentUp(c, nodes);
+      nodes = await stable(c);
+      header = findSectionHeader(nodes, text);
+    }
+  }
+
+  if (!header) {
+    return {
+      ok: false,
+      why: `"${text}" section was not found to go into. Use go to "${text}" first, or tap "…" with a card label.`,
+    };
+  }
+
+  for (let i = 0; i < 5; i++) {
+    nodes = await stable(c);
+    header = findSectionHeader(nodes, text) ?? header;
+    const section = sectionToEnter(nodes, text, tried);
+    let entry = section?.entry;
+
+    // Geometric fallback: tap the center of the band under the header (logo-only carousels).
+    if (!entry) {
+      const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
+      const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+      const bottom = nextSectionTop(nodes, header, maxY);
+      const tapY = Math.min(Math.round((header.bounds[3] + bottom) / 2), Math.round(maxY * 0.8));
+      const tapX = Math.round(maxX * 0.35);
+      const before = screenFingerprint(nodes);
+      await c.device.tap(tapX, tapY);
+      await sleep(2000);
+      const after = await stable(c);
+      if (screenFingerprint(after) !== before) return { ok: true };
+      return {
+        ok: false,
+        why: `No openable content under "${text}". Use tap "…" for a specific item if you know its label.`,
+      };
+    }
+
+    tried.add(navKey(entry));
+    const before = screenFingerprint(nodes);
+    await c.device.tap(...center(entry));
+    await sleep(2000);
+    const after = await stable(c);
+    if (screenFingerprint(after) !== before) return { ok: true };
+  }
+  return { ok: false, why: `Could not open a content item under "${text}"` };
+}
+
 /** Runs QA's path steps from the current screen. Returns the failing step, if any. */
 export async function runPath(
   c: PathCtx,
@@ -602,6 +798,9 @@ export async function runPath(
       await sleep(2500);
     } else if (s.kind === "reach") {
       const r = await reachScreen(c, s.text);
+      if (!r.ok) return fail(r.why);
+    } else if (s.kind === "enter") {
+      const r = await enterSection(c, s.text);
       if (!r.ok) return fail(r.why);
     } else if (s.kind === "tap") {
       let target: UiNode | undefined;

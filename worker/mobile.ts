@@ -10,7 +10,7 @@ import { AndroidApp, center, ensureDevice, label, sleep, type MobileDevice, type
 import { ensureIosDevice, iosAppPath } from "../src/lib/ios";
 import { apkPath, runDir, runFileUrl } from "../src/lib/storage";
 import { aiMode, reviewScreen } from "../src/lib/ai";
-import { runFunctionalTests, type FormScreen } from "./functional";
+import { runFunctionalTests, type FormScreen, type ScreenUnderTest } from "./functional";
 import { loginHere, runPath } from "./mobile-path";
 import { describeStep, EMAIL_HINT, hasLoginCredentials, keywordHits, parsePath, PASSWORD_HINT, storyKeywords } from "../src/lib/flow";
 
@@ -132,6 +132,13 @@ export async function runMobileAgent(
     /** When QA set a Screen path, follow it strictly — do not wander the app if it fails. */
     let pathBlocked = false;
     const forms = new Map<string, FormScreen>();
+    /** Destination / path screens for functional checks (even without form fields). */
+    const underTest = new Map<string, ScreenUnderTest>();
+    const rememberScreen = (title: string, stepsToHere: typeof pathSteps, route: string[] = ["@path"]) => {
+      if (!title || underTest.has(title)) return;
+      underTest.set(title, { title, route, pathSteps: stepsToHere });
+      void note(`Screen under test: "${title}"`);
+    };
     /** Collect form screens along the whole path (intermediate steps too), not only the final go-to. */
     const rememberPathForm = (title: string, stepsToHere: typeof pathSteps, nodes: { editable: boolean; password?: boolean }[]) => {
       if (!nodes.some((n) => n.editable)) return;
@@ -146,23 +153,20 @@ export async function runMobileAgent(
       if (!pathSteps.length) return false;
       const r = await runPath(pctx, pathSteps, {
         onAfterStep: async ({ index, nodes }) => {
-          rememberPathForm(screenTitle(nodes), pathSteps.slice(0, index + 1), nodes);
+          const title = screenTitle(nodes);
+          rememberPathForm(title, pathSteps.slice(0, index + 1), nodes);
+          // Last path step is always a screen under test (Home, Profile, …).
+          if (index === pathSteps.length - 1) rememberScreen(title, pathSteps.slice(0, index + 1));
         },
       });
       if (!r.ok) {
         await note(
           `Path step ${r.step} (${describeStep(pathSteps[r.step - 1])}) failed: ${r.why}. Screen path was set — not exploring the rest of the app.`,
         );
-        // Still harvest forms on the screen we stopped on (path miss should not hide a visible form).
-        try {
-          const nodes = (await device.nodes()).filter((n) => n.pkg === pkg);
-          const title = screenTitle(nodes);
-          const prior = pathSteps.slice(0, Math.max(0, r.step - 1));
-          const replay = prior.length > 0 ? prior : ([{ kind: "reach" as const, text: title }] as typeof pathSteps);
-          rememberPathForm(title, replay, nodes);
-        } catch {
-          /* ignore */
-        }
+        // Path miss: do NOT promote the failure screen for functional / rest-of-app checks.
+        // Clear anything remembered on earlier steps of this failed attempt.
+        underTest.clear();
+        forms.clear();
         return false;
       }
       return true;
@@ -173,6 +177,12 @@ export async function runMobileAgent(
         reachedByPath = true;
         pathSoFar.push(...pathSteps.map(describeStep));
         await note(`Followed the path (${pathSteps.length} steps) — staying on this screen (no free explore)`);
+        try {
+          const nodes = (await device.nodes()).filter((n) => n.pkg === pkg);
+          rememberScreen(screenTitle(nodes), pathSteps);
+        } catch {
+          /* ignore */
+        }
       } else {
         pathBlocked = true;
       }
@@ -305,12 +315,14 @@ export async function runMobileAgent(
       if (reachedByPath && !target) {
         target = { title, from: "the path", hits: Infinity };
         await note(`Target screen: "${title}" (end of the path)`);
+        rememberScreen(title, pathSteps.length ? pathSteps : [], route.length ? [...route] : ["@path"]);
       } else if (target?.from !== "the path" && keywords.length) {
         // The screen that mentions the story most is the module's screen.
         const hits = keywordHits(nodes.map((x) => x.text).join(" "), keywords);
         if (hits >= Math.min(2, keywords.length) && hits > (target?.hits ?? 0)) {
           target = { title, from: "the story", hits };
           await note(`Target screen: "${title}" (${hits} story words on screen)`);
+          rememberScreen(title, [], route.length ? [...route] : []);
         }
       }
       // A form reached by taps (and, at most, the test-account login) is safe to test again and again.
@@ -448,37 +460,54 @@ export async function runMobileAgent(
       }
     }
 
-    // ----- functional tests on the forms found -----
-    // Path runs: forms collected along the path. No data wipe between scenarios — keeps login
-    // (same as Fresh install unticked). Free explore + fresh install still wipes.
+    // ----- functional tests: screen suite (destination) + form suite -----
+    // Path / keep-login: no data wipe between scenarios. Free explore + fresh install still wipes.
+    // Path failed: never run functional on the rest of the app — fix the path and re-run.
     if (!doFunctional) {
       await note("Functional testing skipped (unticked on Run)");
+    } else if (pathBlocked) {
+      await note("Functional testing skipped: Screen path failed (fix the path / Test data and re-run — will not test other screens)");
     } else {
-      const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
-      if (!formList.length) {
-        await note(
-          pathSteps.length
-            ? `Functional testing: no input fields on screens along the path (ended on "${target?.title || "destination"}")`
-            : "Functional testing: no forms reached while exploring",
+      if (target && !underTest.has(target.title)) {
+        rememberScreen(
+          target.title,
+          pathSteps.length ? pathSteps : [],
+          baseRoute.length ? [...baseRoute] : route.length ? [...route] : ["@path"],
         );
       }
+      const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
+      const screenList = [...underTest.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
+      if (!screenList.length && !formList.length) {
+        await note(
+          pathSteps.length
+            ? `Functional testing: no destination screen recorded along the path (ended on "${target?.title || "destination"}")`
+            : "Functional testing: no screens or forms reached while exploring",
+        );
+      } else if (!formList.length) {
+        await note(`Functional testing: screen checks on ${screenList.length} screen(s) (no form fields found)`);
+      }
       const keepSession = pathSteps.length > 0 || !freshInstall;
-      if (formList.length && keepSession) {
+      if ((screenList.length || formList.length) && keepSession) {
         await note("Functional testing: keeping app data / login (no mid-run reinstall)");
       }
-      const results = await runFunctionalTests(formList, {
-        pathSteps,
-        login: () => loginHere(pctx),
-        device,
-        pkg,
-        dir,
-        testData: mod.testData,
-        useTestAccount: opts.useTestAccount,
-        dangerous: DANGEROUS,
-        screenTitle,
-        note: (l) => note(l),
-        resetBetweenTests: !keepSession,
-      });
+      const results = await runFunctionalTests(
+        { forms: formList, screens: screenList },
+        {
+          pathSteps,
+          login: () => loginHere(pctx),
+          device,
+          pkg,
+          dir,
+          testData: mod.testData,
+          useTestAccount: opts.useTestAccount,
+          dangerous: DANGEROUS,
+          screenTitle,
+          note: (l) => note(l),
+          resetBetweenTests: !keepSession,
+          story: mod.story,
+          acceptanceCriteria: mod.acceptanceCriteria,
+        },
+      );
       for (const f of results.findings) found.push(f);
       const passed = results.results.filter((r) => r.status === "PASS").length;
       const failed = results.results.filter((r) => r.status === "FAIL").length;

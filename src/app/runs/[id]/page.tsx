@@ -189,10 +189,10 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
                     : [`${skipped} skipped`, "b-neutral"]
             }
             big={results.length ? `${passed} / ${results.length}` : "—"}
-            small={results.length ? `on ${new Set(results.map((r) => r.screen)).size} form(s)` : "no forms reached"}
+            small={results.length ? `on ${new Set(results.map((r) => r.screen)).size} screen(s)` : "no checks run"}
             pct={results.length ? (passed / results.length) * 100 : 0}
             color={failed ? "var(--blocker)" : skipped && !passed ? "var(--major)" : "var(--ok)"}
-            foot={skipped ? `${skipped} skipped` : "Validation, login, password checks"}
+            foot={skipped ? `${skipped} skipped` : "Screen probes, forms, story/AC checks"}
             time=""
           />
         )}

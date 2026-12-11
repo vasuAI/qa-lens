@@ -16,6 +16,7 @@ type Kind = PathStep["kind"];
 /** Order: common first; deep link last (optional / needs app scheme). */
 const KINDS: { value: Kind; label: string }[] = [
   { value: "reach", label: "Go to screen" },
+  { value: "enter", label: "Go into section" },
   { value: "tap", label: "Tap" },
   { value: "login", label: "Login" },
   { value: "type", label: "Type" },
@@ -32,6 +33,8 @@ function blankStep(kind: Kind): PathStep {
       return { kind: "open", target: "" };
     case "reach":
       return { kind: "reach", text: "" };
+    case "enter":
+      return { kind: "enter", text: "" };
     case "tap":
       return { kind: "tap", text: "" };
     case "type":
@@ -51,6 +54,8 @@ function trailLabel(s: PathStep): string {
       return s.target || "Open…";
     case "reach":
       return s.text ? `→ ${s.text}` : "Go to…";
+    case "enter":
+      return s.text ? `↳ ${s.text}` : "Go into…";
     case "tap":
       return s.text ? (s.optional ? `${s.text}?` : s.text) : "Tap…";
     case "type":
@@ -78,6 +83,7 @@ function builderErrors(steps: PathStep[]): string[] {
     const n = i + 1;
     if (s.kind === "tap" && !s.text.trim()) errors.push(`Step ${n}: add the exact on-screen label to tap`);
     if (s.kind === "reach" && !s.text.trim()) errors.push(`Step ${n}: add the screen name to go to (e.g. Edit Profile)`);
+    if (s.kind === "enter" && !s.text.trim()) errors.push(`Step ${n}: add the section/area to go into (e.g. Learning Lounge)`);
     if (s.kind === "open" && !s.target.trim()) errors.push(`Step ${n}: add a URL or app deep link`);
     if (s.kind === "type" && (!s.value.trim() || !s.field.trim())) errors.push(`Step ${n}: add both the value and the field label`);
   });
@@ -193,11 +199,15 @@ export function ScreenPathField({
         <div className="label">How path works</div>
         <ul className="grid gap-1 text-[13px] text-muted">
           <li>
-            <span className="text-ink">Recommended:</span> name the screen (<code>go to &quot;…&quot;</code>) — agents take
-            the shortest useful path (not every tab), skip tutorials, one pass then stay.
+            <span className="text-ink">Recommended:</span> name the screen or section (<code>go to &quot;…&quot;</code>) —
+            agents stop when that label is on screen (no auto open of cards underneath).
           </li>
           <li>
-            Nested? Chain your hub names, e.g. <code>go to &quot;More&quot;</code> →{" "}
+            Need inside a section? Add <code>go into &quot;…&quot;</code> (opens a content card under that heading), or{" "}
+            <code>tap &quot;Exact card&quot;</code> for a specific item.
+          </li>
+          <li>
+            Nested hubs? Chain names, e.g. <code>go to &quot;More&quot;</code> →{" "}
             <code>go to &quot;Edit Profile&quot;</code>. Deep link only if your app team gave you a scheme.
           </li>
         </ul>
@@ -374,12 +384,27 @@ export function ScreenPathField({
                         className="field text-sm"
                         value={s.text}
                         onChange={(e) => setStep(i, { kind: "reach", text: e.target.value })}
-                        placeholder='Screen name, e.g. "Edit Profile" or "Home"'
+                        placeholder='Screen or section name, e.g. "Edit Profile" or "Learning Lounge"'
                         aria-label="Destination screen"
                       />
                       <p className="text-[12.5px] text-muted">
-                        Uses this app&apos;s on-screen labels to navigate (not a fixed menu list). Chain multiple Go to
-                        steps if the screen is nested, or use Open link for a deep link.
+                        Stops when that label is on screen (does not auto-open cards underneath). Use Go into section
+                        when you need to open a content item under a heading.
+                      </p>
+                    </div>
+                  )}
+                  {s.kind === "enter" && (
+                    <div className="grid gap-1">
+                      <input
+                        className="field text-sm"
+                        value={s.text}
+                        onChange={(e) => setStep(i, { kind: "enter", text: e.target.value })}
+                        placeholder='Section / area, e.g. "Learning Lounge"'
+                        aria-label="Section to go into"
+                      />
+                      <p className="text-[12.5px] text-muted">
+                        Opens a content tile under that section by layout (no card title needed — works for logo-only
+                        cards too). For a specific item, use Tap with that label instead.
                       </p>
                     </div>
                   )}
@@ -532,10 +557,10 @@ export function ScreenPathField({
       )}
 
       <p className="text-xs text-muted">
-        Syntax: <code>go to &quot;…&quot;</code> · <code>tap &quot;…&quot;</code> · <code>login</code> ·{" "}
-        <code>open myapp://…</code> · <code>type &quot;…&quot; into &quot;…&quot;</code> · <code>back</code> ·{" "}
-        <code>wait 2</code>. Clear path only empties the editor — use <span className="text-ink">Save setup</span> to
-        keep or remove it for good.
+        Syntax: <code>go to &quot;…&quot;</code> · <code>go into &quot;…&quot;</code> · <code>tap &quot;…&quot;</code> ·{" "}
+        <code>login</code> · <code>open myapp://…</code> · <code>type &quot;…&quot; into &quot;…&quot;</code> ·{" "}
+        <code>back</code> · <code>wait 2</code>. Clear path only empties the editor — use{" "}
+        <span className="text-ink">Save setup</span> to keep or remove it for good.
       </p>
     </div>
   );
