@@ -5,10 +5,11 @@
  *    buttons and links first, and the first screen that shows them is treated as the target screen.
  * 2. Optional path (Setup → Screen path). Prefer naming the destination — you do not need every
  *    intermediate tap (tutorials, Next, Get Started are advanced automatically):
- *      go to "Edit Profile"          find/navigate to that screen (best when the exact taps are unknown)
+ *      go to "Edit Profile"          reach that screen/section and stay there (no auto drill-in)
+ *      go into "Section Name"        enter a content card under that mid-screen section (explicit inside)
  *      login                         log in with the test account from Test data
  *      open /cart                    web: URL or path; mobile: deep link (myapp://cart)
- *      tap "Shop"                    or: click "Shop"
+ *      tap "Shop"                    or: click "Shop" (exact item when you need a specific card)
  *      tap? "English"                optional: tapped when it is on screen, skipped when not
  *      type "shirt" into "Search"
  *      back
@@ -20,6 +21,7 @@ export type PathStep =
   | { kind: "login" }
   | { kind: "open"; target: string }
   | { kind: "reach"; text: string }
+  | { kind: "enter"; text: string }
   | { kind: "tap"; text: string; optional?: boolean }
   | { kind: "type"; value: string; field: string }
   | { kind: "back" }
@@ -43,7 +45,11 @@ export function parsePath(text: string): { steps: PathStep[]; errors: string[] }
   for (const line of lines) {
     let m: RegExpMatchArray | null;
     if (/^(log ?in|sign ?in)$/i.test(line)) steps.push({ kind: "login" });
-    else if ((m = line.match(/^(?:open|visit)\s+(.+)$/i))) {
+    else if ((m = line.match(/^(?:go into|go in to|go in|enter|open in|inside)\s+(.+)$/i))) {
+      const target = unquote(m[1]);
+      if (!target) errors.push(`Go into needs a section or area name: "${line}"`);
+      else steps.push({ kind: "enter", text: target });
+    } else if ((m = line.match(/^(?:open|visit)\s+(.+)$/i))) {
       const target = unquote(m[1]);
       if (!target) errors.push(`Open needs a URL or deep link: "${line}"`);
       else steps.push({ kind: "open", target });
@@ -63,7 +69,7 @@ export function parsePath(text: string): { steps: PathStep[]; errors: string[] }
       else steps.push({ kind: "tap", text: textLabel, ...(m[1] || m[3] ? { optional: true } : {}) });
     } else if (/^(back|go back)$/i.test(line)) steps.push({ kind: "back" });
     else if ((m = line.match(/^wait\s+(\d+(?:\.\d+)?)\s*s?/i))) steps.push({ kind: "wait", seconds: Math.min(30, Number(m[1])) });
-    else errors.push(`Could not read: "${line}". Use go to "…", login, open …, tap "…", tap? "…", type "…" into "…", back or wait N.`);
+    else errors.push(`Could not read: "${line}". Use go to "…", go into "…", login, open …, tap "…", tap? "…", type "…" into "…", back or wait N.`);
   }
   return { steps, errors };
 }
@@ -75,13 +81,15 @@ export const describeStep = (s: PathStep) =>
       ? `Open ${s.target}`
       : s.kind === "reach"
         ? `Go to "${s.text}"`
-        : s.kind === "tap"
-          ? `Tap "${s.text}"${s.optional ? " if shown" : ""}`
-          : s.kind === "type"
-            ? `Type "${/pass|pin|otp/i.test(s.field) ? "•••••" : s.value}" into "${s.field}"`
-            : s.kind === "back"
-              ? "Go back"
-              : `Wait ${s.seconds} s`;
+        : s.kind === "enter"
+          ? `Go into "${s.text}"`
+          : s.kind === "tap"
+            ? `Tap "${s.text}"${s.optional ? " if shown" : ""}`
+            : s.kind === "type"
+              ? `Type "${/pass|pin|otp/i.test(s.field) ? "•••••" : s.value}" into "${s.field}"`
+              : s.kind === "back"
+                ? "Go back"
+                : `Wait ${s.seconds} s`;
 
 /** One PathStep back to the line syntax agents parse. */
 export function formatPathStep(s: PathStep): string {
@@ -92,6 +100,8 @@ export function formatPathStep(s: PathStep): string {
       return `open ${s.target}`;
     case "reach":
       return `go to "${s.text}"`;
+    case "enter":
+      return `go into "${s.text}"`;
     case "tap":
       return `${s.optional ? "tap?" : "tap"} "${s.text}"`;
     case "type":

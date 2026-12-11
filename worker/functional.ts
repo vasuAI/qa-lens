@@ -156,7 +156,8 @@ export async function runFunctionalTests(
     }
     const nodes = await stable();
     if (ctx.screenTitle(nodes) === screen.title) return nodes;
-    if (!wipe && screen.route.includes("@path")) return nodes;
+    // Soft path reopen: accept only when we are still clearly on a related destination
+    // (title match already handled). Do not accept an arbitrary drifted screen.
     return null;
   }
 
@@ -247,6 +248,16 @@ export async function runFunctionalTests(
     ),
   ];
 
+  const pathMode = ctx.pathSteps.length > 0;
+
+  /** Path mode: only the opened destination. Free explore may fall back to current screen. */
+  async function onScreen(screen: ScreenUnderTest, requireEditable = false) {
+    const opened = await open(screen, requireEditable);
+    if (opened) return opened;
+    if (pathMode) return null;
+    return stable();
+  }
+
   function contentCandidates(nodes: UiNode[]) {
     const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
     const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
@@ -256,11 +267,14 @@ export async function runFunctionalTests(
         const lab = (n.text || n.desc || "").trim();
         if (ctx.dangerous.test(`${n.text} ${n.desc} ${n.id}`)) return false;
         if (SUBMIT.test(lab)) return false;
+        // Calendar day chips / tab labels are not content cards.
+        if (/^\d{1,2}$/.test(lab)) return false;
+        if (/^(home|more|profile|settings|search|menu)$/i.test(lab)) return false;
         const h = n.bounds[3] - n.bounds[1];
         const w = n.bounds[2] - n.bounds[0];
         if (w < 40 || h < 28) return false;
-        // Skip bottom tab bar.
-        if (n.bounds[1] > maxY * 0.78 && h < maxY * 0.18) return false;
+        // Skip bottom tab bar (strict dock — not lower content sections).
+        if (n.bounds[1] > maxY * 0.84 && h < maxY * 0.16) return false;
         // Prefer mid-screen content tiles / rows (not tiny icons in the corner).
         if (n.bounds[1] < maxY * 0.08 && w < maxX * 0.35) return false;
         return true;
@@ -345,7 +359,8 @@ export async function runFunctionalTests(
       let probed = 0;
       const triedLabs = new Set<string>();
       for (let i = 1; i <= CONTENT_PROBE_BUDGET; i++) {
-        const nodes = (await open(screen, false)) ?? (await stable());
+        const nodes = await onScreen(screen, false);
+        if (!nodes) break;
         const baseFp = fingerprint(nodes);
         const baseTitle = ctx.screenTitle(nodes);
         const pick = contentCandidates(nodes).find((n) => {
@@ -432,9 +447,111 @@ export async function runFunctionalTests(
       }
     }
 
+    // Media / video chrome — present and playable without killing the app (skip when none).
+    {
+      const nodes = await onScreen(screen, false);
+      if (!nodes) {
+        results.push({
+          id: "screen-video",
+          screen: screen.title,
+          title: "Video / media available",
+          status: "SKIP",
+          expected: "Destination screen for media checks",
+          actual: "Could not reopen the destination",
+        });
+      } else {
+      const mediaHint = (n: UiNode) => `${n.cls} ${n.id} ${n.text} ${n.desc}`;
+      const media = nodes.filter(
+        (n) =>
+          /video|player|avplayer|exoplayer|youtube|vimeo|webview.*media|media.?player/i.test(mediaHint(n)) ||
+          (/^(play|resume|watch)$/i.test((n.text || n.desc).trim()) && n.clickable),
+      );
+      const play = nodes.find(
+        (n) =>
+          n.clickable &&
+          !n.editable &&
+          !ctx.dangerous.test(mediaHint(n)) &&
+          (/^(play|resume|watch|▶|▷)$/i.test((n.text || n.desc).trim()) ||
+            /\b(play|resume|watch)\b/i.test(`${n.text} ${n.desc} ${n.id}`) ||
+            /play|AVPlayer|ExoPlayer/i.test(n.cls + n.id)),
+      );
+      if (!media.length && !play) {
+        results.push({
+          id: "screen-video",
+          screen: screen.title,
+          title: "Video / media available",
+          status: "SKIP",
+          expected: "A video player or play control on the destination",
+          actual: "No video/player chrome found",
+        });
+      } else {
+        const file = await snap();
+        record(
+          {
+            id: "screen-video-present",
+            screen: screen.title,
+            title: "Video / media chrome is present",
+            status: "PASS",
+            expected: "Player or play control exposed to accessibility",
+            actual: play ? `Play control "${(play.text || play.desc || label(play)).slice(0, 40)}"` : `${media.length} media element(s)`,
+            file,
+          },
+          undefined,
+          routeSteps,
+        );
+        if (play) {
+          const beforeFp = fingerprint(nodes);
+          const [x, y] = center(play);
+          await ctx.device.tap(x, y);
+          await sleep(2500);
+          const after = await stable();
+          const fg = await ctx.device.foreground();
+          const file2 = await snap();
+          const ok = fg.pkg === ctx.pkg;
+          record(
+            {
+              id: "screen-video-play",
+              screen: screen.title,
+              title: "Play control responds",
+              status: ok ? "PASS" : "FAIL",
+              expected: "Play keeps the app open (playback may be silent in simulators)",
+              actual: ok
+                ? fingerprint(after) !== beforeFp
+                  ? "App stayed open; UI changed after Play"
+                  : "App stayed open after Play"
+                : `Left the app (${fg.pkg || "unknown"})`,
+              file: file2,
+            },
+            { severity: "MAJOR", category: "Functional", confidence: 65, reasoning: "Tapped a play/watch control when media chrome was present." },
+            [...routeSteps, 'Tap "Play" / watch control'],
+          );
+        } else {
+          results.push({
+            id: "screen-video-play",
+            screen: screen.title,
+            title: "Play control responds",
+            status: "SKIP",
+            expected: "A tappable play/watch control",
+            actual: "Media region found but no clear play control",
+          });
+        }
+      }
+      }
+    }
+
     // Switches / segments — respond without killing the app.
     {
-      const nodes = (await open(screen, false)) ?? (await stable());
+      const nodes = await onScreen(screen, false);
+      if (!nodes) {
+        results.push({
+          id: "screen-toggle",
+          screen: screen.title,
+          title: "Toggle / switch responds",
+          status: "SKIP",
+          expected: "Destination screen for toggle checks",
+          actual: "Could not reopen the destination",
+        });
+      } else {
       const toggles = nodes.filter(
         (n) =>
           n.clickable &&
@@ -474,13 +591,298 @@ export async function runFunctionalTests(
           [...routeSteps, `Tap toggle "${lab}"`],
         );
       }
+      }
     }
 
-    // Story / AC preferred probes (extras — never replace generics).
+    // Blocking error / crash dialog on the destination (generic — any app).
+    {
+      const nodes = await onScreen(screen, false);
+      if (!nodes) {
+        results.push({
+          id: "screen-no-error",
+          screen: screen.title,
+          title: "No blocking error dialog on destination",
+          status: "SKIP",
+          expected: "Destination screen for error checks",
+          actual: "Could not reopen the destination",
+        });
+      } else {
+      const blob = nodes.map((n) => `${n.text} ${n.desc}`).join("\n");
+      const blocked =
+        /\b(unfortunately|has stopped|keeps stopping|isn't responding|force close|close app)\b/i.test(blob) ||
+        /\b(something went wrong|unexpected error|try again later|network (error|unavailable)|no internet connection)\b/i.test(blob);
+      const file = await snap();
+      record(
+        {
+          id: "screen-no-error",
+          screen: screen.title,
+          title: "No blocking error dialog on destination",
+          status: blocked ? "FAIL" : "PASS",
+          expected: "Destination loads without a crash / hard-error dialog",
+          actual: blocked ? "Error / crash copy visible on screen" : "No crash or hard-error dialog detected",
+          file,
+        },
+        { severity: "CRITICAL", category: "Functional", confidence: 80, reasoning: "Scanned accessible text for crash/error dialogs." },
+        routeSteps,
+      );
+      }
+    }
+
+    // Search field — type a short query and dismiss (SKIP when the screen has no search).
+    {
+      const nodes = await onScreen(screen, false);
+      if (!nodes) {
+        results.push({
+          id: "screen-search",
+          screen: screen.title,
+          title: "Search accepts input",
+          status: "SKIP",
+          expected: "Destination screen for search checks",
+          actual: "Could not reopen the destination",
+        });
+      } else {
+      const search =
+        nodes.find((n) => n.editable && /search|query|find/i.test(`${n.text} ${n.desc} ${n.id}`)) ??
+        nodes.find((n) => n.clickable && !n.editable && /^(search|find)$/i.test((n.text || n.desc).trim()));
+      if (!search) {
+        results.push({
+          id: "screen-search",
+          screen: screen.title,
+          title: "Search accepts input",
+          status: "SKIP",
+          expected: "A search field or Search control on the destination",
+          actual: "No search chrome found",
+        });
+      } else {
+        let field = search.editable ? search : undefined;
+        if (!field) {
+          await ctx.device.tap(...center(search));
+          await sleep(1200);
+          field = (await stable()).find((n) => n.editable && /search|query|find/i.test(`${n.text} ${n.desc} ${n.id}`));
+        }
+        if (!field) {
+          results.push({
+            id: "screen-search",
+            screen: screen.title,
+            title: "Search accepts input",
+            status: "SKIP",
+            expected: "Editable search field after opening Search",
+            actual: "Search control present but no editable field appeared",
+          });
+        } else {
+          await ctx.device.tap(...center(field));
+          await sleep(400);
+          await ctx.device.clearField();
+          await ctx.device.type("qa");
+          await sleep(800);
+          const fg = await ctx.device.foreground();
+          const file = await snap();
+          const ok = fg.pkg === ctx.pkg;
+          record(
+            {
+              id: "screen-search",
+              screen: screen.title,
+              title: "Search accepts input",
+              status: ok ? "PASS" : "FAIL",
+              expected: "Typing into Search keeps the app open",
+              actual: ok ? "Typed a short query into Search" : `Left the app (${fg.pkg || "unknown"})`,
+              file,
+            },
+            { severity: "MAJOR", category: "Functional", confidence: 70, reasoning: "Typed into a search field when present on the destination." },
+            [...routeSteps, "Type into Search"],
+          );
+          await ctx.device.hideKeyboard().catch(() => {});
+          await ctx.device.clearField().catch(() => {});
+          await open(screen, false);
+        }
+      }
+      }
+    }
+
+    // Overflow / more menu — toolbar only (never bottom-tab "More").
+    {
+      const nodes = await onScreen(screen, false);
+      if (!nodes) {
+        results.push({
+          id: "screen-overflow",
+          screen: screen.title,
+          title: "Overflow / more menu opens",
+          status: "SKIP",
+          expected: "Destination screen for overflow checks",
+          actual: "Could not reopen the destination",
+        });
+      } else {
+      const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+      const more = nodes.find(
+        (n) =>
+          n.clickable &&
+          !n.editable &&
+          // Bottom tab "More" leaves the destination — never treat as overflow.
+          n.bounds[1] <= maxY * 0.84 &&
+          !ctx.dangerous.test(`${n.text} ${n.desc} ${n.id}`) &&
+          (/^(options|⋮|⋯|…)$/i.test((n.text || n.desc).trim()) ||
+            /\b(more options|overflow|action.?menu)\b/i.test(`${n.text} ${n.desc} ${n.id}`) ||
+            (/^more$/i.test((n.text || n.desc).trim()) && n.bounds[1] < maxY * 0.25)),
+      );
+      if (!more) {
+        results.push({
+          id: "screen-overflow",
+          screen: screen.title,
+          title: "Overflow / more menu opens",
+          status: "SKIP",
+          expected: "A toolbar overflow control on the destination (not a tab bar)",
+          actual: "No overflow/more control found",
+        });
+      } else {
+        const before = fingerprint(nodes);
+        await ctx.device.tap(...center(more));
+        await sleep(1200);
+        const after = await stable();
+        const fg = await ctx.device.foreground();
+        const file = await snap();
+        const ok = fg.pkg === ctx.pkg && fingerprint(after) !== before;
+        record(
+          {
+            id: "screen-overflow",
+            screen: screen.title,
+            title: "Overflow / more menu opens",
+            status: fg.pkg !== ctx.pkg ? "FAIL" : ok ? "PASS" : "FAIL",
+            expected: "More/overflow reveals options without leaving the app",
+            actual:
+              fg.pkg !== ctx.pkg
+                ? `Left the app (${fg.pkg || "unknown"})`
+                : ok
+                  ? "Menu / sheet appeared"
+                  : "No visible change after More",
+            file,
+          },
+          { severity: "MINOR", category: "Functional", confidence: 65, reasoning: "Tapped toolbar overflow when present on the destination." },
+          [...routeSteps, "Tap More / overflow"],
+        );
+        await ctx.device.back();
+        await sleep(1000);
+        if (ctx.screenTitle(await stable()) !== screen.title) await open(screen, false);
+      }
+      }
+    }
+
+    // Refresh / reload control — safe tap (SKIP when absent).
+    {
+      const nodes = await onScreen(screen, false);
+      if (!nodes) {
+        results.push({
+          id: "screen-refresh",
+          screen: screen.title,
+          title: "Refresh / reload responds",
+          status: "SKIP",
+          expected: "Destination screen for refresh checks",
+          actual: "Could not reopen the destination",
+        });
+      } else {
+      const refresh = nodes.find(
+        (n) =>
+          n.clickable &&
+          !n.editable &&
+          !ctx.dangerous.test(`${n.text} ${n.desc} ${n.id}`) &&
+          (/^(refresh|reload|retry|try again)$/i.test((n.text || n.desc).trim()) ||
+            /\b(refresh|reload|pull.?to.?refresh)\b/i.test(`${n.text} ${n.desc} ${n.id}`)),
+      );
+      if (!refresh) {
+        results.push({
+          id: "screen-refresh",
+          screen: screen.title,
+          title: "Refresh / reload responds",
+          status: "SKIP",
+          expected: "A refresh/reload control on the destination",
+          actual: "No refresh/reload control found",
+        });
+      } else {
+        await ctx.device.tap(...center(refresh));
+        await sleep(2000);
+        const fg = await ctx.device.foreground();
+        const file = await snap();
+        const ok = fg.pkg === ctx.pkg;
+        record(
+          {
+            id: "screen-refresh",
+            screen: screen.title,
+            title: "Refresh / reload responds",
+            status: ok ? "PASS" : "FAIL",
+            expected: "Refresh keeps the app open on the destination",
+            actual: ok ? "App stayed open after refresh" : `Left the app (${fg.pkg || "unknown"})`,
+            file,
+          },
+          { severity: "MINOR", category: "Functional", confidence: 65, reasoning: "Tapped refresh/reload when present." },
+          [...routeSteps, "Tap Refresh"],
+        );
+      }
+      }
+    }
+
+    // Primary action (Save / Continue / Next / Done) — visible and tappable chrome only; do not submit.
+    {
+      const nodes = await onScreen(screen, false);
+      if (!nodes) {
+        results.push({
+          id: "screen-cta",
+          screen: screen.title,
+          title: "Primary action control present",
+          status: "SKIP",
+          expected: "Destination screen for CTA checks",
+          actual: "Could not reopen the destination",
+        });
+      } else {
+      const cta = nodes.find(
+        (n) =>
+          n.clickable &&
+          !n.editable &&
+          !ctx.dangerous.test(`${n.text} ${n.desc} ${n.id}`) &&
+          /^(continue|next|done|save|update|apply|confirm|get started|start|see all|view all)$/i.test((n.text || n.desc).trim()),
+      );
+      if (!cta) {
+        results.push({
+          id: "screen-cta",
+          screen: screen.title,
+          title: "Primary action control present",
+          status: "SKIP",
+          expected: "A Continue / Next / Save / See all style control",
+          actual: "No primary action label matched",
+        });
+      } else {
+        const lab = (cta.text || cta.desc || "action").trim().slice(0, 40);
+        const file = await snap();
+        record(
+          {
+            id: "screen-cta",
+            screen: screen.title,
+            title: `Primary action visible ("${lab}")`,
+            status: "PASS",
+            expected: "A clear primary action on or near the destination",
+            actual: `Found "${lab}"`,
+            file,
+          },
+          undefined,
+          routeSteps,
+        );
+      }
+      }
+    }
+
+    // Story / AC preferred probes (extras — never replace generics). Stay on destination only.
     const intents = functionalProbeIntents(ctx.story ?? "", ctx.acceptanceCriteria ?? "");
     if (intents.length) {
       await ctx.note(`Functional: ${intents.length} story/AC probe(s) preferred on "${screen.title}"`);
-      const nodes = (await open(screen, false)) ?? (await stable());
+      const nodes = await onScreen(screen, false);
+      if (!nodes) {
+        results.push({
+          id: "story-probes",
+          screen: screen.title,
+          title: "Story / AC probes",
+          status: "SKIP",
+          expected: "Destination screen for story checks",
+          actual: "Could not reopen the destination",
+        });
+      } else {
       let n = 0;
       for (const intent of intents.slice(0, 8)) {
         n += 1;
@@ -554,6 +956,7 @@ export async function runFunctionalTests(
         await ctx.device.back();
         await sleep(1200);
         if (ctx.screenTitle(await stable()) !== screen.title) await open(screen, false);
+      }
       }
     }
   }

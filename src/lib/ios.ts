@@ -472,6 +472,16 @@ export class IosDevice implements MobileDevice {
     await this.call("POST", () => `/session/${this.sid}/wda/tap`, { x: x / this.scale, y: y / this.scale });
   }
 
+  async swipe(fromX: number, fromY: number, toX: number, toY: number, ms = 350) {
+    await this.call("POST", () => `/session/${this.sid}/wda/dragfromtoforduration`, {
+      fromX: fromX / this.scale,
+      fromY: fromY / this.scale,
+      toX: toX / this.scale,
+      toY: toY / this.scale,
+      duration: Math.max(0.15, ms / 1000),
+    });
+  }
+
   /** W3C / WDA id of the focused element, if any. */
   private async activeElementId(): Promise<string | null> {
     const el = await wda<Record<string, string>>("GET", `/session/${this.sid}/element/active`).catch(() => null);

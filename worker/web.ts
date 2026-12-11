@@ -443,6 +443,12 @@ export async function runWebAgent(
             for (let k = 0; k < 12 && !ok; k++) {
               const target = page.getByRole("link", { name }).or(page.getByRole("button", { name })).or(page.getByText(s.text, { exact: false })).first();
               if (await target.waitFor({ state: "visible", timeout: 1500 }).then(() => true, () => false)) {
+                // Stay on the landing that shows the label — do not auto-drill into cards.
+                const heading = page.getByRole("heading", { name }).first();
+                if (await heading.waitFor({ state: "visible", timeout: 400 }).then(() => true, () => false)) {
+                  ok = true;
+                  break;
+                }
                 await target.click({ timeout: 8000 }).catch(() => {});
                 ok = true;
                 break;
@@ -450,6 +456,39 @@ export async function runWebAgent(
               if (!(await clickForward())) break;
             }
             if (!ok) return fail(`could not reach "${s.text}"`);
+          } else if (s.kind === "enter") {
+            // Explicit inside: reach the section label, then open the first content-sized control below it.
+            const name = new RegExp(s.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+            const section = page.getByRole("heading", { name }).or(page.getByText(s.text, { exact: false })).first();
+            if (!(await section.waitFor({ state: "visible", timeout: 4000 }).then(() => true, () => false))) {
+              for (let k = 0; k < 8; k++) {
+                if (await section.waitFor({ state: "visible", timeout: 800 }).then(() => true, () => false)) break;
+                if (!(await clickForward())) break;
+              }
+            }
+            if (!(await section.waitFor({ state: "visible", timeout: 1500 }).then(() => true, () => false))) {
+              return fail(`could not find section "${s.text}" to go into`);
+            }
+            await section.scrollIntoViewIfNeeded().catch(() => {});
+            const box = await section.boundingBox();
+            const want = s.text.toLowerCase();
+            const handle = await page.evaluateHandle((args: { top: number; want: string }) => {
+              const dangerous = /log\s*out|sign\s*out|delete|remove account|uninstall/i;
+              const nodes = [...document.querySelectorAll("a, button, [role='link'], [role='button']")] as HTMLElement[];
+              const scored = nodes
+                .map((el) => {
+                  const r = el.getBoundingClientRect();
+                  const text = (el.innerText || el.getAttribute("aria-label") || "").trim();
+                  return { el, r, text };
+                })
+                .filter(({ r, text }) => r.width >= 72 && r.height >= 40 && r.top >= args.top - 8 && text && !dangerous.test(text))
+                .filter(({ text }) => text.toLowerCase() !== args.want)
+                .sort((a, b) => a.r.top - b.r.top || b.r.width * b.r.height - a.r.width * a.r.height);
+              return scored[0]?.el ?? null;
+            }, { top: box?.y ?? 0, want });
+            const el = handle.asElement();
+            if (!el) return fail(`no content card under "${s.text}" to go into`);
+            await el.click({ timeout: 8000 });
           } else if (s.kind === "tap") {
             const name = new RegExp(s.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
             const target = page

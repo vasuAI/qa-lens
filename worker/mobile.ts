@@ -163,17 +163,10 @@ export async function runMobileAgent(
         await note(
           `Path step ${r.step} (${describeStep(pathSteps[r.step - 1])}) failed: ${r.why}. Screen path was set — not exploring the rest of the app.`,
         );
-        // Still harvest the screen we stopped on (path miss should not hide functional checks).
-        try {
-          const nodes = (await device.nodes()).filter((n) => n.pkg === pkg);
-          const title = screenTitle(nodes);
-          const prior = pathSteps.slice(0, Math.max(0, r.step - 1));
-          const replay = prior.length > 0 ? prior : ([{ kind: "reach" as const, text: title }] as typeof pathSteps);
-          rememberPathForm(title, replay, nodes);
-          rememberScreen(title, replay);
-        } catch {
-          /* ignore */
-        }
+        // Path miss: do NOT promote the failure screen for functional / rest-of-app checks.
+        // Clear anything remembered on earlier steps of this failed attempt.
+        underTest.clear();
+        forms.clear();
         return false;
       }
       return true;
@@ -469,8 +462,11 @@ export async function runMobileAgent(
 
     // ----- functional tests: screen suite (destination) + form suite -----
     // Path / keep-login: no data wipe between scenarios. Free explore + fresh install still wipes.
+    // Path failed: never run functional on the rest of the app — fix the path and re-run.
     if (!doFunctional) {
       await note("Functional testing skipped (unticked on Run)");
+    } else if (pathBlocked) {
+      await note("Functional testing skipped: Screen path failed (fix the path / Test data and re-run — will not test other screens)");
     } else {
       if (target && !underTest.has(target.title)) {
         rememberScreen(

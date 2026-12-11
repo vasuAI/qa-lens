@@ -276,6 +276,8 @@ export interface MobileDevice {
   /** Every element on screen (pkg = owning app). */
   nodes(): Promise<UiNode[]>;
   tap(x: number, y: number): Promise<void>;
+  /** Drag gesture in screenshot pixels (scroll / reveal off-screen content). */
+  swipe(fromX: number, fromY: number, toX: number, toY: number, ms?: number): Promise<void>;
   type(text: string): Promise<void>;
   clearField(): Promise<void>;
   hideKeyboard(): Promise<void>;
@@ -321,6 +323,11 @@ export class AndroidApp implements MobileDevice {
   screenshot = () => this.device.screenshot();
   nodes = async () => parseUi(await this.device.uiDump());
   tap = (x: number, y: number) => this.device.tap(x, y);
+  swipe = async (fromX: number, fromY: number, toX: number, toY: number, ms = 350) => {
+    await this.device.shell(
+      `input swipe ${Math.round(fromX)} ${Math.round(fromY)} ${Math.round(toX)} ${Math.round(toY)} ${Math.max(100, Math.round(ms))}`,
+    );
+  };
   type = (t: string) => this.device.type(t);
   clearField = () => this.device.clearField();
   hideKeyboard = () => this.device.hideKeyboard();
