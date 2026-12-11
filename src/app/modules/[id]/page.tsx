@@ -152,6 +152,7 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
           runs={mod.runs}
           cases={mod.testCases}
           hasSpec={!!mod.apiSpec.trim()}
+          hasBase={!!mod.apiBaseUrl.trim()}
           apk={mod.apkPackage ? `${mod.apkName} · ${mod.apkPackage} v${mod.apkVersion}` : ""}
           figma={mod.figmaUrl}
           hasMobileRun={hasMobileRun}
@@ -293,6 +294,7 @@ function RunPanel({
   runs,
   cases,
   hasSpec,
+  hasBase,
   apk,
   figma,
   hasMobileRun,
@@ -305,6 +307,7 @@ function RunPanel({
   runs: Run[];
   cases: TestCase[];
   hasSpec: boolean;
+  hasBase: boolean;
   apk: string;
   figma: string;
   hasMobileRun: boolean;
@@ -365,10 +368,18 @@ function RunPanel({
           <div>
             <h2 className="text-[14.5px] font-semibold">API agent</h2>
             <p className="mt-0.5 text-[12.5px] text-muted">
-              {!hasSpec ? <>Add an API spec in {inputs} first.</> : apiApproved === 0 ? "Approve at least one API test case first." : `${apiApproved} approved API cases become requests and are checked.`}
+              {!hasSpec ? (
+                <>Add an API spec in {inputs} first.</>
+              ) : !hasBase ? (
+                <>Add the API base URL in {inputs} first.</>
+              ) : apiApproved === 0 ? (
+                "The APIs saved in Setup are tested directly."
+              ) : (
+                `${apiApproved} approved API cases become requests and are checked.`
+              )}
             </p>
           </div>
-          <button className="btn" disabled={!hasSpec || apiApproved === 0 || busy("API")}>
+          <button className="btn" disabled={!hasSpec || !hasBase || busy("API")}>
             {busy("API") ? "Running…" : "Run API agent"}
           </button>
         </form>
