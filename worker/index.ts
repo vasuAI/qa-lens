@@ -109,12 +109,38 @@ async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
     const endpoints = parseSpec(mod.apiSpec);
     if (!endpoints.length) throw new Error("Upload an OpenAPI/Swagger spec in Setup before running the API agent.");
 
-    const approved = await db.testCase.findMany({
+    const stored = await db.testCase.findMany({
       where: { moduleId, status: "APPROVED", surface: { contains: "API", mode: "insensitive" } },
       orderBy: { code: "asc" },
     });
-    if (!approved.length) throw new Error("No approved API test cases. Approve some cases first.");
-    await note(`${approved.length} approved API cases, ${endpoints.length} endpoints`);
+    const drafted = stored.length
+      ? []
+      : (await generateTestCases(mod, endpoints)).filter((item) => /api/i.test(item.surface));
+    const direct = drafted.length
+      ? drafted
+      : endpoints.flatMap((endpoint) => {
+          const examples = endpoint.examples.length ? endpoint.examples : [{ name: "default", value: undefined as unknown }];
+          return examples.map((example) => ({
+            title: `${endpoint.method} ${endpoint.path} with ${example.name.replace(/_/g, " ")} input`,
+            steps: [`Call ${endpoint.method} ${endpoint.path}`],
+            expected: `A success response (${endpoint.successCodes.join(", ") || "2xx"})`,
+          }));
+        });
+    const approved = stored.length
+      ? stored
+      : direct.map((item, index) => ({
+          id: undefined as string | undefined,
+          code: `API-${index + 1}`,
+          title: item.title,
+          steps: item.steps,
+          expected: item.expected,
+        }));
+    if (!approved.length) throw new Error("The saved API spec has no endpoints to call.");
+    await note(
+      stored.length
+        ? `${stored.length} approved API cases, ${endpoints.length} endpoints`
+        : `No approved API cases, so the ${endpoints.length} saved endpoints are tested directly`,
+    );
 
     const checks = await planApiChecks(
       mod,
