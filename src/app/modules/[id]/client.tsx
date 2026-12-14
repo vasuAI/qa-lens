@@ -758,15 +758,17 @@ export function InputsForm({
                 placeholder="https://staging.example.com/api"
               />
             </label>
-            <label className="grid gap-1 text-sm">
-              Auth header (optional)
-              <input
+            <label className="grid gap-1 text-sm sm:col-span-2">
+              Auth headers (optional, one per line)
+              <textarea
                 id="apiAuthHeader"
                 name="apiAuthHeader"
                 defaultValue={mod.apiAuthHeader}
-                className="field"
-                placeholder="Authorization: Bearer <test token>"
+                rows={6}
+                className="field font-mono text-xs"
+                placeholder={"Authorization: Bearer <test token>\ndevice_id: device-id\ndevice_type: 3"}
                 autoComplete="off"
+                spellCheck={false}
               />
             </label>
           </div>

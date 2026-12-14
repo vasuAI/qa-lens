@@ -71,9 +71,11 @@ async function executeCheck(baseUrl: string, authHeader: string, check: ApiCheck
 
   const headers: Record<string, string> = { accept: "application/json" };
   if (check.body) headers["content-type"] = "application/json";
-  if (authHeader.includes(":")) {
-    const [name, ...rest] = authHeader.split(":");
-    headers[name.trim()] = rest.join(":").trim();
+  for (const line of authHeader.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const splitAt = trimmed.indexOf(":");
+    if (splitAt <= 0) continue;
+    headers[trimmed.slice(0, splitAt).trim()] = trimmed.slice(splitAt + 1).trim();
   }
   const started = Date.now();
   try {
