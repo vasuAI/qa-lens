@@ -348,9 +348,21 @@ export function InputsForm({
   const pickedSet = new Set(picked);
   const previewSet = new Set(preview);
   const visibleGroups = groups.filter((group) => previewSet.has(group.name));
+  const selectedModules = groups.filter((group) => group.items.some((item) => pickedSet.has(item.key))).map((group) => group.name);
 
-  function togglePreview(name: string) {
-    setPreview((current) => (current.includes(name) ? current.filter((item) => item !== name) : [...current, name]));
+  /** Checking a module saves every API in it. Unchecking removes them from the spec the API agent runs. */
+  function toggleModule(name: string) {
+    const inSection = catalog.filter((item) => item.section === name).map((item) => item.key);
+    const any = inSection.some((key) => picked.includes(key));
+    const next = new Set(picked);
+    for (const key of inSection) {
+      if (any) next.delete(key);
+      else next.add(key);
+    }
+    const list = [...next];
+    setPicked(list);
+    setPreview((current) => (current.includes(name) ? current : [...current, name]));
+    savePicked(list);
   }
 
   function showCollection(result: Awaited<ReturnType<typeof importApiCollection>>, refresh: boolean) {
@@ -673,30 +685,34 @@ export function InputsForm({
             <section className="grid gap-2">
               <div>
                 <h3 className="text-sm font-medium">Choose modules</h3>
-                <p className="text-xs leading-relaxed text-muted">The read does not open every module. Choose the ones to preview.</p>
+                <p className="text-xs leading-relaxed text-muted">Check a module to save its APIs for the API agent. Uncheck it to remove them.</p>
               </div>
               <div className="grid gap-1">
                 <button type="button" className="field flex items-center justify-between text-left" onClick={() => setModulesOpen((open) => !open)}>
-                  <span>{preview.length ? preview.join(", ") : "Choose modules"}</span>
+                  <span>{selectedModules.length ? selectedModules.join(", ") : "Choose modules"}</span>
                   <span className="text-muted">{modulesOpen ? "▴" : "▾"}</span>
                 </button>
                 {modulesOpen && (
                   <ul className="grid max-h-60 gap-1 overflow-y-auto rounded-lg border border-line p-2">
-                    {groups.map((group) => (
-                      <li key={group.name}>
-                        <label className="flex items-start gap-2 text-sm">
-                          <input
-                            type="checkbox"
-                            className="mt-0.5"
-                            checked={previewSet.has(group.name)}
-                            onChange={() => togglePreview(group.name)}
-                          />
-                          <span>
-                            {group.name} <span className="text-muted">({group.items.length})</span>
-                          </span>
-                        </label>
-                      </li>
-                    ))}
+                    {groups.map((group) => {
+                      const count = group.items.filter((item) => pickedSet.has(item.key)).length;
+                      const all = count === group.items.length && count > 0;
+                      return (
+                        <li key={group.name}>
+                          <label className="flex items-start gap-2 text-sm">
+                            <SectionCheck
+                              checked={all}
+                              indeterminate={count > 0 && !all}
+                              disabled={collection.busy}
+                              onChange={() => toggleModule(group.name)}
+                            />
+                            <span>
+                              {group.name} <span className="text-muted">({count}/{group.items.length})</span>
+                            </span>
+                          </label>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -706,7 +722,7 @@ export function InputsForm({
             <section className="grid gap-2">
               <div>
                 <h3 className="text-sm font-medium">Choose APIs for this module</h3>
-                <p className="text-xs leading-relaxed text-muted">Tick a section to select every API under it, or tick APIs one by one. The API agent tests only what is ticked.</p>
+                <p className="text-xs leading-relaxed text-muted">Each tick is saved. The API agent tests only the APIs still ticked.</p>
               </div>
               <div className="grid max-h-[32rem] gap-4 overflow-y-auto rounded-lg border border-line p-3">
                 {visibleGroups.map((group) => {
