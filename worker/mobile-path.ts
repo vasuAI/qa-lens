@@ -11,7 +11,7 @@ const LOGIN_FALLBACK = /^(submit|proceed|verify)$/i;
 const FORWARD =
   /^(next|get started|get started!|skip|close|done|ok|got it|not now|no thanks|próxima|proxima|comenzar|siguiente|continuar|continue|passer|weiter|avan[cç]ar|começar|comecar)$/i;
 
-export type PathCtx = { device: MobileDevice; pkg: string; testData: string };
+export type PathCtx = { device: MobileDevice; pkg: string; testData: string; runId?: string };
 
 const appNodes = async (c: PathCtx) => (await c.device.nodes()).filter((n) => n.pkg === c.pkg);
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
@@ -1018,6 +1018,10 @@ export async function runPath(
   },
 ): Promise<{ ok: true } | { ok: false; step: number; why: string }> {
   for (const [i, s] of steps.entries()) {
+    if (c.runId) {
+      const { honourRunControl } = await import("./run-control");
+      await honourRunControl(c.runId);
+    }
     const fail = (why: string) => ({ ok: false as const, step: i + 1, why });
     if (s.kind === "login") {
       const r = await loginHere(c);

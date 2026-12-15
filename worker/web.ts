@@ -15,6 +15,7 @@ import { db } from "../src/lib/db";
 import { runDir, runFileUrl } from "../src/lib/storage";
 import { aiMode } from "../src/lib/ai";
 import { describeStep, keywordHits, parsePath, storyKeywords, type PathStep } from "../src/lib/flow";
+import { honourRunControl, isRunStoppedError, RunStoppedError } from "./run-control";
 
 const MAX_PAGES = Number(process.env.WEB_MAX_PAGES) || 15;
 const DESKTOP = { width: 1440, height: 900 };
@@ -198,11 +199,19 @@ export async function runWebAgent(
   const results: WebResult[] = [];
   const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
     log.push(`${new Date().toISOString().slice(11, 19)}  ${line}`);
-    await db.run.update({ where: { id: runId }, data: { ...data, log: log.join("\n"), steps, results } });
+    const cur = await db.run.findUnique({ where: { id: runId }, select: { status: true } });
+    if (!cur || cur.status === "CANCELLED") throw new RunStoppedError();
+    const { status: nextStatus, ...rest } = data;
+    const status = cur.status === "PAUSED" ? "PAUSED" : nextStatus === undefined ? undefined : nextStatus;
+    await db.run.update({
+      where: { id: runId },
+      data: { ...rest, ...(status !== undefined ? { status } : {}), log: log.join("\n"), steps, results },
+    });
   };
 
   let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
   try {
+    await honourRunControl(runId);
     await note(`Started (AI mode: ${aiMode()}, ${opts.useTestAccount ? "logging in with the test account" : "without logging in"})`, {
       status: "RUNNING",
       startedAt: new Date(),
@@ -824,8 +833,21 @@ export async function runWebAgent(
       completed: steps.length,
     });
   } catch (err) {
-    console.error("[run-web-agent]", err);
-    await note(`Failed: ${(err as Error).message}`, { status: "FAILED", error: (err as Error).message, finishedAt: new Date() });
+    if (isRunStoppedError(err)) {
+      console.log(`[run-web-agent] ${runId} stopped by user`);
+      log.push(`${new Date().toISOString().slice(11, 19)}  Stopped by you`);
+      await db.run.update({
+        where: { id: runId },
+        data: { status: "CANCELLED", error: "Stopped by you", finishedAt: new Date(), log: log.join("\n"), steps, results },
+      });
+    } else {
+      console.error("[run-web-agent]", err);
+      try {
+        await note(`Failed: ${(err as Error).message}`, { status: "FAILED", error: (err as Error).message, finishedAt: new Date() });
+      } catch (e) {
+        if (!isRunStoppedError(e)) throw e;
+      }
+    }
   } finally {
     await browser?.close().catch(() => {});
   }

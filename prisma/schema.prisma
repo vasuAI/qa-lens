@@ -87,8 +87,10 @@ model TestCase {
 enum RunStatus {
   QUEUED
   RUNNING
+  PAUSED
   DONE
   FAILED
+  CANCELLED
 }
 
 model Run {

@@ -11,7 +11,14 @@ const ago = (d: Date) => {
   const m = Math.round((Date.now() - d.getTime()) / 60000);
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
 };
-const RUN = { QUEUED: "Queued", RUNNING: "Running now", DONE: "Finished", FAILED: "Failed" };
+const RUN = {
+  QUEUED: "Queued",
+  RUNNING: "Running now",
+  PAUSED: "Paused",
+  DONE: "Finished",
+  FAILED: "Failed",
+  CANCELLED: "Stopped",
+};
 
 /** A button that opens a one-field form in the browser's own popover (Esc or a click outside closes it). */
 function AddForm({ id, action, title, hint, placeholder, projectId, primary }: { id: string; action: (fd: FormData) => Promise<void>; title: string; hint: string; placeholder: string; projectId?: string; primary?: boolean }) {

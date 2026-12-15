@@ -27,6 +27,7 @@ import { parseSpec } from "@/lib/openapi";
 import { readStoryParts } from "@/lib/story-text";
 import { can, requireUser } from "@/lib/auth";
 import { AutoRefresh, InputsForm, JiraButton, RunCheck } from "./client";
+import { RunControls } from "./run-controls";
 
 type Tab = "inputs" | "cases" | "run" | "issues";
 const TABS: { key: Tab; label: string }[] = [
@@ -77,8 +78,8 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
   const tab = (TABS.some((t) => t.key === one(sp.tab)) ? one(sp.tab) : fallbackTab) as Tab;
   const job = mod.jobs[0];
   const busy =
-    (job && (job.status === "QUEUED" || job.status === "RUNNING")) ||
-    mod.runs.some((r) => r.status === "QUEUED" || r.status === "RUNNING");
+    (job && (job.status === "QUEUED" || job.status === "RUNNING" || job.status === "PAUSED")) ||
+    mod.runs.some((r) => r.status === "QUEUED" || r.status === "RUNNING" || r.status === "PAUSED");
 
   return (
     <div className="grid gap-5">
@@ -178,7 +179,7 @@ function CasesPanel({
   cases: TestCase[];
   job?: { status: string; error: string | null };
 }) {
-  const running = job && (job.status === "QUEUED" || job.status === "RUNNING");
+  const running = job && (job.status === "QUEUED" || job.status === "RUNNING" || job.status === "PAUSED");
   const review = cases.filter((c) => c.status === "REVIEW").length;
   const approved = cases.filter((c) => c.status === "APPROVED").length;
   const rejected = cases.filter((c) => c.status === "REJECTED").length;
@@ -319,7 +320,8 @@ function RunPanel({
   const apiApproved = cases.filter((c) => c.status === "APPROVED" && /api/i.test(c.surface)).length;
   // Each agent has its own queue and device, so they run side by side; only a second run of the same
   // agent (and its Figma compare) has to wait.
-  const busy = (...agents: string[]) => runs.some((r) => agents.includes(r.agent) && (r.status === "QUEUED" || r.status === "RUNNING"));
+  const busy = (...agents: string[]) =>
+    runs.some((r) => agents.includes(r.agent) && (r.status === "QUEUED" || r.status === "RUNNING" || r.status === "PAUSED"));
   const BUSY: Record<string, string[]> = { "Web design": ["Web", "Web design"], Mobile: ["Mobile", "Design"], iOS: ["iOS", "iOS design"] };
   const inputs = (
     <Link href={`/modules/${moduleId}?tab=inputs`} className="text-accent underline">
@@ -474,30 +476,65 @@ function RunPanel({
         {runs.length === 0 && <p className="px-4 py-6 text-sm text-muted">No runs yet. Start an agent above.</p>}
         {runs.map((r) => {
           const pct = r.total ? Math.round((r.completed / r.total) * 100) : r.status === "DONE" ? 100 : 0;
-          const tone = r.status === "FAILED" ? "b-blocker" : r.status === "DONE" ? "b-ok" : "b-accent";
+          const tone =
+            r.status === "FAILED" || r.status === "CANCELLED"
+              ? "b-blocker"
+              : r.status === "DONE"
+                ? "b-ok"
+                : r.status === "PAUSED"
+                  ? "b-major"
+                  : "b-accent";
+          const label =
+            r.status === "DONE"
+              ? "Done"
+              : r.status === "FAILED"
+                ? "Failed"
+                : r.status === "CANCELLED"
+                  ? "Stopped"
+                  : r.status === "QUEUED"
+                    ? "Queued"
+                    : r.status === "PAUSED"
+                      ? "Paused"
+                      : "Running";
           const steps = r.steps as { file: string }[];
           const last = r.log.trim().split("\n").at(-1)?.replace(/^\S+\s+/, "") ?? "";
+          const live = r.status === "RUNNING" || r.status === "QUEUED" || r.status === "PAUSED";
           return (
-            <Link
+            <div
               key={r.id}
-              href={`/runs/${r.id}?m=${moduleId}`}
-              className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4 border-b border-line px-4 py-3 last:border-b-0 hover:bg-hover sm:grid-cols-[auto_minmax(0,1fr)_160px_auto]"
+              className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-line px-4 py-3 last:border-b-0 hover:bg-hover sm:grid-cols-[auto_minmax(0,1fr)_120px_auto_auto]"
             >
-              <span className={`badge ${tone}`}>{r.status === "DONE" ? "Done" : r.status === "FAILED" ? "Failed" : r.status === "QUEUED" ? "Queued" : "Running"}</span>
-              <span className="min-w-0">
-                <span className="block text-[13.5px] font-medium">
-                  {r.agent === "Mobile" ? "Android" : r.agent} run · {r.createdAt.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+              <Link href={`/runs/${r.id}?m=${moduleId}`} className="contents">
+                <span className={`badge ${tone}`}>{label}</span>
+                <span className="min-w-0">
+                  <span className="block text-[13.5px] font-medium">
+                    {r.agent === "Mobile" ? "Android" : r.agent} run ·{" "}
+                    {r.createdAt.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+                  </span>
+                  <span className="block truncate text-xs text-muted">{last}</span>
                 </span>
-                <span className="block truncate text-xs text-muted">{last}</span>
-              </span>
-              <span className={`prog hidden sm:block ${r.status === "RUNNING" || r.status === "QUEUED" ? "live" : ""}`}>
-                <i style={{ width: `${pct}%`, background: r.status === "FAILED" ? "var(--blocker)" : r.status === "DONE" ? "var(--ok)" : "var(--accent)" }} />
-              </span>
-              <span className="flex items-center gap-3 text-xs text-muted">
+                <span className={`prog hidden sm:block ${live && r.status !== "PAUSED" ? "live" : ""}`}>
+                  <i
+                    style={{
+                      width: `${pct}%`,
+                      background:
+                        r.status === "FAILED" || r.status === "CANCELLED"
+                          ? "var(--blocker)"
+                          : r.status === "DONE"
+                            ? "var(--ok)"
+                            : r.status === "PAUSED"
+                              ? "var(--major)"
+                              : "var(--accent)",
+                    }}
+                  />
+                </span>
+              </Link>
+              <RunControls runId={r.id} moduleId={moduleId} status={r.status} />
+              <Link href={`/runs/${r.id}?m=${moduleId}`} className="flex items-center gap-3 text-xs text-muted">
                 {steps.length > 0 && <span className="font-mono">{steps.length} shots</span>}
                 <span aria-hidden>›</span>
-              </span>
-            </Link>
+              </Link>
+            </div>
           );
         })}
       </div>
