@@ -10,7 +10,8 @@ import { AndroidApp, center, ensureDevice, label, sleep, type MobileDevice, type
 import { ensureIosDevice, iosAppPath } from "../src/lib/ios";
 import { apkPath, runDir, runFileUrl } from "../src/lib/storage";
 import { aiMode, reviewScreen } from "../src/lib/ai";
-import { runFunctionalTests, type FormScreen, type ScreenUnderTest } from "./functional";
+import type { AuthFlowResult } from "./auth-flow";
+import { runFunctionalTests, type FormScreen, type ScreenUnderTest, type TestResult } from "./functional";
 import { loginHere, runPath } from "./mobile-path";
 import { describeStep, EMAIL_HINT, hasLoginCredentials, keywordHits, parsePath, PASSWORD_HINT, storyKeywords } from "../src/lib/flow";
 
@@ -149,6 +150,7 @@ export async function runMobileAgent(
       forms.set(title, { title, route: ["@path"], pathSteps: stepsToHere });
       void note(`Form found on path: "${title}" (${stepsToHere.length} step(s))`);
     };
+    const authFlowResults: AuthFlowResult[] = [];
     const followPath = async () => {
       if (!pathSteps.length) return false;
       const r = await runPath(pctx, pathSteps, {
@@ -158,6 +160,10 @@ export async function runMobileAgent(
           // Last path step is always a screen under test (Home, Profile, …).
           if (index === pathSteps.length - 1) rememberScreen(title, pathSteps.slice(0, index + 1));
         },
+        onFlowResults: (rows) => {
+          authFlowResults.push(...rows);
+        },
+        flowCtx: { dir, screenTitle, note: (l) => note(l) },
       });
       if (!r.ok) {
         await note(
@@ -467,6 +473,14 @@ export async function runMobileAgent(
       await note("Functional testing skipped (unticked on Run)");
     } else if (pathBlocked) {
       await note("Functional testing skipped: Screen path failed (fix the path / Test data and re-run — will not test other screens)");
+      if (authFlowResults.length) {
+        // Partial auth-flow checks before the failing step — still surface them.
+        const passed = authFlowResults.filter((r) => r.status === "PASS").length;
+        const failed = authFlowResults.filter((r) => r.status === "FAIL").length;
+        await note(`Auth flow checks (before path failure): ${passed} passed, ${failed} failed, ${authFlowResults.length - passed - failed} skipped`, {
+          results: authFlowResults as TestResult[],
+        });
+      }
     } else {
       if (target && !underTest.has(target.title)) {
         rememberScreen(
@@ -477,42 +491,60 @@ export async function runMobileAgent(
       }
       const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
       const screenList = [...underTest.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
-      if (!screenList.length && !formList.length) {
+      const lastStep = pathSteps[pathSteps.length - 1];
+      // `flow logout` / `flow confirm "…"` already owns E2E — do not run login-wall forms or
+      // generic screen probes afterward (that would re-test login / wander beyond the path).
+      const flowOwnsFunctional = !!lastStep && lastStep.kind === "flow";
+      const screensForSuite = flowOwnsFunctional ? [] : screenList;
+      const formsForSuite = flowOwnsFunctional ? [] : formList;
+      if (flowOwnsFunctional) {
+        await note(
+          `Functional testing: journey flow "${lastStep.name}" only — not re-testing login wall or other screens after the flow`,
+        );
+      }
+      if (!screensForSuite.length && !formsForSuite.length && !authFlowResults.length) {
         await note(
           pathSteps.length
             ? `Functional testing: no destination screen recorded along the path (ended on "${target?.title || "destination"}")`
             : "Functional testing: no screens or forms reached while exploring",
         );
-      } else if (!formList.length) {
-        await note(`Functional testing: screen checks on ${screenList.length} screen(s) (no form fields found)`);
+      } else if (!flowOwnsFunctional && !formsForSuite.length && screensForSuite.length) {
+        await note(`Functional testing: screen checks on ${screensForSuite.length} screen(s) (no form fields found)`);
+      }
+      if (authFlowResults.length) {
+        await note(`Auth flow: ${authFlowResults.length} check(s) from path flow step(s)`);
       }
       const keepSession = pathSteps.length > 0 || !freshInstall;
-      if ((screenList.length || formList.length) && keepSession) {
+      if ((screensForSuite.length || formsForSuite.length) && keepSession) {
         await note("Functional testing: keeping app data / login (no mid-run reinstall)");
       }
-      const results = await runFunctionalTests(
-        { forms: formList, screens: screenList },
-        {
-          pathSteps,
-          login: () => loginHere(pctx),
-          device,
-          pkg,
-          dir,
-          testData: mod.testData,
-          useTestAccount: opts.useTestAccount,
-          dangerous: DANGEROUS,
-          screenTitle,
-          note: (l) => note(l),
-          resetBetweenTests: !keepSession,
-          story: mod.story,
-          acceptanceCriteria: mod.acceptanceCriteria,
-        },
-      );
+      const results =
+        screensForSuite.length || formsForSuite.length
+          ? await runFunctionalTests(
+              { forms: formsForSuite, screens: screensForSuite },
+              {
+                pathSteps,
+                login: () => loginHere(pctx),
+                device,
+                pkg,
+                dir,
+                testData: mod.testData,
+                useTestAccount: opts.useTestAccount,
+                dangerous: DANGEROUS,
+                screenTitle,
+                note: (l) => note(l),
+                resetBetweenTests: !keepSession,
+                story: mod.story,
+                acceptanceCriteria: mod.acceptanceCriteria,
+              },
+            )
+          : { results: [] as TestResult[], findings: [] as typeof found };
       for (const f of results.findings) found.push(f);
-      const passed = results.results.filter((r) => r.status === "PASS").length;
-      const failed = results.results.filter((r) => r.status === "FAIL").length;
-      await note(`Functional tests: ${passed} passed, ${failed} failed, ${results.results.length - passed - failed} skipped`, {
-        results: results.results,
+      const merged: TestResult[] = [...authFlowResults, ...results.results];
+      const passed = merged.filter((r) => r.status === "PASS").length;
+      const failed = merged.filter((r) => r.status === "FAIL").length;
+      await note(`Functional tests: ${passed} passed, ${failed} failed, ${merged.length - passed - failed} skipped`, {
+        results: merged,
       });
     }
 

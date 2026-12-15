@@ -371,6 +371,10 @@ const DANGEROUS_NAV =
   /log ?out|sign ?out|delete|remove|deactivate|pay|purchase|buy now|place order|uninstall|sign ?up|register/i;
 /** Common form primary actions — never treat as navigation while hunting a screen. */
 const FORM_ACTION_RE = /^(save|update|submit|apply|done)\b/i;
+/** Destructive / session actions are buttons, not screens — use path `tap`, not `go to`. */
+const ACTION_DESTINATION = /^(log ?out|sign ?out|delete( account)?|remove( account)?|uninstall|deactivate)$/i;
+const UNIT_CHIP = /^(ft|cm|kg|lb|lbs|in|mm|m|oz)$/i;
+const FIELD_CAPTION = /^(height|weight|age|name|email|phone|dob|date of birth|gender)$/i;
 
 function navKey(n: UiNode) {
   return n.text || n.desc ? `${n.id}|${n.text}|${n.desc}` : `${n.id}|${n.cls}|${n.bounds.join(",")}`;
@@ -441,6 +445,8 @@ function isFormChrome(n: UiNode, nodes: UiNode[]) {
   const label = labelOf(n);
   if (!label) return false;
   if (FORM_ACTION_RE.test(label)) return true;
+  if (FIELD_CAPTION.test(label.trim())) return true;
+  if (UNIT_CHIP.test(label.trim())) return true;
   if (n.editable) return true;
   const maxY = Math.max(1, ...nodes.map((x) => x.bounds[3]));
   if (inTabBar(n, maxY)) return false;
@@ -455,16 +461,21 @@ function isFormChrome(n: UiNode, nodes: UiNode[]) {
   if (captionAbove) return true;
 
   // Short chips in a row near fields (unit toggles, binary choices, etc.).
-  if (n.clickable && label.length <= 3) {
+  if (n.clickable && (label.length <= 3 || UNIT_CHIP.test(label.trim()))) {
     const nearField = nodes.some((e) => {
       if (!e.editable) return false;
       const gap = Math.min(Math.abs(e.bounds[1] - n.bounds[3]), Math.abs(n.bounds[1] - e.bounds[3]));
       return gap < 140;
     });
     const shortPeers = nodes.some(
-      (o) => o !== n && o.clickable && labelOf(o).length > 0 && labelOf(o).length <= 3 && sameRow(n, o),
+      (o) =>
+        o !== n &&
+        o.clickable &&
+        labelOf(o).length > 0 &&
+        (labelOf(o).length <= 3 || UNIT_CHIP.test(labelOf(o).trim())) &&
+        sameRow(n, o),
     );
-    if (nearField && shortPeers) return true;
+    if (nearField || shortPeers) return true;
   }
   return false;
 }
@@ -482,11 +493,14 @@ function analyseToward(nodes: UiNode[], tried: Set<string>, destination: string)
   const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
   const out: Scored[] = [];
 
+  const destIsAction = ACTION_DESTINATION.test(destination.trim());
   for (const n of nodes) {
     if (n.editable) continue;
     if (n.bounds[2] <= n.bounds[0] || n.bounds[3] <= n.bounds[1]) continue;
     if (tried.has(navKey(n))) continue;
-    if (DANGEROUS_NAV.test(`${n.text} ${n.desc} ${n.id}`)) continue;
+    // Allow the explicit destination even when it is normally "dangerous" (e.g. go to "Log out").
+    const dangerous = DANGEROUS_NAV.test(`${n.text} ${n.desc} ${n.id}`);
+    if (dangerous && !(destIsAction && nodeMatchesName(n, destination))) continue;
     if (isFormChrome(n, nodes)) continue;
     const label = labelOf(n);
     if (FORWARD.test(label)) continue;
@@ -555,13 +569,25 @@ function destinationControl(nodes: UiNode[], destination: string, tried: Set<str
   return undefined;
 }
 
-/** Language chooser screens (any locale) — pick a labelled option, prefer English if present. */
+/**
+ * Dedicated language *chooser* screens only — not a Settings/More row like "Language Preference".
+ * A single settings row mentioning language must not auto-tap Edit Profile / random chips.
+ */
 function languageChoice(nodes: UiNode[]) {
-  const copy = nodes.map((n) => n.text || "").join(" ");
-  if (!/language|idioma|langue|sprache|choose your/i.test(copy)) return undefined;
+  const titles = nodes
+    .map((n) => (n.text || n.desc).trim())
+    .filter((t) => t && /^(choose|select|pick)?\s*(your\s+)?(language|idioma|langue|sprache)\b/i.test(t));
+  const languages = nodes.filter((n) =>
+    /^(english|spanish|french|german|hindi|arabic|portuguese|chinese|japanese|korean|italian)$/i.test(
+      (n.text || n.desc).trim(),
+    ),
+  );
+  // Need a chooser title, or several language options (real picker) — not one "Language …" menu row.
+  if (!titles.length && languages.length < 2) return undefined;
   return (
     nodes.find((n) => /^(english)$/i.test((n.text || n.desc).trim())) ??
-    nodes.find((n) => n.clickable && (n.text || n.desc).trim().length >= 2 && (n.text || n.desc).trim().length <= 24 && !FORWARD.test((n.text || n.desc).trim()))
+    languages.find((n) => n.clickable) ??
+    undefined
   );
 }
 
@@ -569,16 +595,17 @@ function languageChoice(nodes: UiNode[]) {
  * Navigate to a named screen — generic for any label (tabs like Insights/Logs, or nested screens).
  * Tab-bar labels alone do not count as arrived (they stay visible on every screen).
  */
-async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true } | { ok: false; why: string }> {
+export async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true } | { ok: false; why: string }> {
   let loggedIn = false;
   const tried = new Set<string>();
   const opened: string[] = [];
   let depth = 0;
   let idle = 0;
+  const actionDest = ACTION_DESTINATION.test(text.trim());
 
   const arrived = (nodes: UiNode[]) => reachedDestination(nodes, text) && !forwardControl(nodes);
 
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < (actionDest ? 8 : 28); i++) {
     const nodes = await stable(c);
     const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
 
@@ -592,16 +619,48 @@ async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true } | { o
       continue;
     }
 
-    // 2) Tutorials / language chooser.
-    const fwd = forwardControl(nodes);
-    const lang = !fwd ? languageChoice(nodes) : undefined;
-    if (fwd || lang) {
-      await c.device.tap(...center((fwd ?? lang)!));
-      await sleep(1800);
-      continue;
+    // 2) Tutorials / language chooser (never on action destinations like Logout — stay local).
+    if (!actionDest) {
+      const fwd = forwardControl(nodes);
+      const lang = !fwd ? languageChoice(nodes) : undefined;
+      if (fwd || lang) {
+        await c.device.tap(...center((fwd ?? lang)!));
+        await sleep(1800);
+        continue;
+      }
     }
 
     // 3) Destination control visible (tab, menu row, or in-content) → tap it.
+    // Action destinations (Logout): find on this screen (scroll), else try other tabs only — never Profile form chrome.
+    if (actionDest) {
+      const onScreen = await findOnScreenWithScroll(c, text, { scrolls: 5, excludeTabBar: true });
+      if (onScreen) {
+        tried.add(navKey(onScreen));
+        opened.push(labelOf(onScreen) || text);
+        const beforeFp = screenFingerprint(await stable(c));
+        await c.device.tap(...center(onScreen));
+        await sleep(2000);
+        const after = await stable(c);
+        if (screenFingerprint(after) !== beforeFp || arrived(after)) return { ok: true };
+        continue;
+      }
+      // Not on this screen (even after scroll) — try another bottom tab only (e.g. More). No menu/Profile rows.
+      const here = await stable(c);
+      const tab = tabBarCandidates(here, tried)[0];
+      if (tab) {
+        tried.add(navKey(tab));
+        opened.push(labelOf(tab) || "tab");
+        await c.device.tap(...center(tab));
+        await sleep(2000);
+        idle = 0;
+        continue; // re-loop: scroll + find Logout on the new tab
+      }
+      return {
+        ok: false,
+        why: `"${text}" was not found (scrolled current screen and tried tabs: ${opened.filter(Boolean).slice(-8).join(" → ") || "none"}).`,
+      };
+    }
+
     const direct = destinationControl(nodes, text, tried);
     if (direct) {
       tried.add(navKey(direct));
@@ -613,7 +672,7 @@ async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true } | { o
       // Tab switch, title on the new screen, or exact-label tap that changed the screen (new form
       // may not repeat the destination string as a heading — fields after an exact tap count).
       const want = norm(text);
-      const exactTap = norm(labelOf(direct)) === want || (want.length >= 4 && norm(labelOf(direct)).includes(want));
+      const exactTap = norm(labelOf(direct)) === want || (want.length >= 4 && softNorm(labelOf(direct)).includes(want));
       if (
         arrived(after) ||
         isDestinationTab(direct, text, maxY) ||
@@ -701,13 +760,94 @@ function findSectionHeader(nodes: UiNode[], text: string): UiNode | undefined {
   return headers[0];
 }
 
-/** Soft scroll up the content area (screenshot pixels) — used only to reveal an off-screen section. */
-async function scrollContentUp(c: PathCtx, nodes: UiNode[]) {
+/** Soft scroll the content area (screenshot pixels) to reveal off-screen labels/sections. */
+async function scrollContent(c: PathCtx, nodes: UiNode[], dir: "up" | "down" = "up") {
   const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
   const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
   const x = Math.round(maxX / 2);
-  await c.device.swipe(x, Math.round(maxY * 0.68), x, Math.round(maxY * 0.38), 350);
+  const yHi = Math.round(maxY * 0.68);
+  const yLo = Math.round(maxY * 0.38);
+  // "up" = finger moves up → content below comes into view (Logout at bottom of More).
+  if (dir === "up") await c.device.swipe(x, yHi, x, yLo, 350);
+  else await c.device.swipe(x, yLo, x, yHi, 350);
   await sleep(900);
+}
+
+const scrollContentUp = (c: PathCtx, nodes: UiNode[]) => scrollContent(c, nodes, "up");
+
+type ScrollFindOpts = { exactOnly?: boolean; scrolls?: number; excludeTabBar?: boolean };
+
+/**
+ * Find any of several labels on the current screen in one scroll pass (not N scrolls × N labels).
+ * Down-scroll only if we actually scrolled up — scrolls:0 must not bounce Home.
+ */
+export async function findAnyLabelWithScroll(
+  c: PathCtx,
+  labels: string[],
+  opts?: ScrollFindOpts,
+): Promise<{ node: UiNode; label: string } | undefined> {
+  const scrolls = opts?.scrolls ?? 4;
+  const exactOnly = opts?.exactOnly ?? false;
+  const pick = (nodes: UiNode[]) => {
+    const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+    for (const label of labels) {
+      const hit = findByText(nodes, label, exactOnly);
+      if (!hit) continue;
+      if (opts?.excludeTabBar && inTabBar(hit, maxY)) continue;
+      return { node: hit, label };
+    }
+    return undefined;
+  };
+
+  let nodes = await stable(c);
+  let hit = pick(nodes);
+  if (hit) return hit;
+
+  let scrolledUp = false;
+  for (let i = 0; i < scrolls && !hit; i++) {
+    scrolledUp = true;
+    await scrollContent(c, nodes, "up");
+    nodes = await stable(c);
+    hit = pick(nodes);
+  }
+  if (hit) return hit;
+
+  if (scrolledUp) {
+    for (let i = 0; i < 2 && !hit; i++) {
+      await scrollContent(c, nodes, "down");
+      nodes = await stable(c);
+      hit = pick(nodes);
+    }
+  }
+  return hit;
+}
+
+/**
+ * Find a labelled control on the current screen, soft-scrolling if it sits below/above the fold.
+ * Does not leave the screen / explore other tabs — only local scroll.
+ */
+export async function findOnScreenWithScroll(
+  c: PathCtx,
+  text: string,
+  opts?: ScrollFindOpts,
+): Promise<UiNode | undefined> {
+  const hit = await findAnyLabelWithScroll(c, [text], opts);
+  return hit?.node;
+}
+
+/** Bottom-tab candidates for hunting an account action (Logout) — rightmost first, no menu rows. */
+function tabBarCandidates(nodes: UiNode[], tried: Set<string>): UiNode[] {
+  const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+  return nodes
+    .filter((n) => {
+      if (!n.clickable || n.editable || tried.has(navKey(n))) return false;
+      if (!inTabBar(n, maxY)) return false;
+      const lab = labelOf(n);
+      if (!lab || FORWARD.test(lab) || DANGEROUS_NAV.test(lab)) return false;
+      if (isFormChrome(n, nodes)) return false;
+      return true;
+    })
+    .sort((a, b) => b.bounds[0] - a.bounds[0]);
 }
 
 /**
@@ -786,7 +926,16 @@ async function enterSection(c: PathCtx, text: string): Promise<{ ok: true } | { 
 export async function runPath(
   c: PathCtx,
   steps: PathStep[],
-  opts?: { onAfterStep?: (info: { step: PathStep; index: number; nodes: UiNode[] }) => void | Promise<void> },
+  opts?: {
+    onAfterStep?: (info: { step: PathStep; index: number; nodes: UiNode[] }) => void | Promise<void>;
+    /** Auth flow E2E checks (from `flow logout` / `flow login` / …). */
+    onFlowResults?: (results: import("./auth-flow").AuthFlowResult[]) => void | Promise<void>;
+    flowCtx?: {
+      dir: string;
+      screenTitle: (nodes: UiNode[]) => string;
+      note: (line: string) => Promise<void>;
+    };
+  },
 ): Promise<{ ok: true } | { ok: false; step: number; why: string }> {
   for (const [i, s] of steps.entries()) {
     const fail = (why: string) => ({ ok: false as const, step: i + 1, why });
@@ -802,16 +951,21 @@ export async function runPath(
     } else if (s.kind === "enter") {
       const r = await enterSection(c, s.text);
       if (!r.ok) return fail(r.why);
+    } else if (s.kind === "flow") {
+      if (!opts?.flowCtx) return fail(`Flow "${s.name}" needs run context (internal)`);
+      const { runAuthFlow } = await import("./auth-flow");
+      const r = await runAuthFlow(c, s.name, opts.flowCtx, s.target);
+      await opts.onFlowResults?.(r.results);
+      if (!r.ok) return fail(r.why);
     } else if (s.kind === "tap") {
-      let target: UiNode | undefined;
-      const tries = s.optional ? 2 : 4;
-      for (let k = 0; k < tries && !target; k++) {
-        target = findByText(await stable(c), s.text, s.optional);
-        if (!target && !s.optional) {
-          await advanceInterstitials(c, (nodes) => !!findByText(nodes, s.text, false), 4);
-          target = findByText(await stable(c), s.text, false);
-        }
-        if (!target) await sleep(1000);
+      // Prefer the label on this screen; soft-scroll if it sits below the fold (e.g. Logout on More).
+      let target = await findOnScreenWithScroll(c, s.text, {
+        exactOnly: !!s.optional,
+        scrolls: s.optional ? 2 : 5,
+      });
+      if (!target && !s.optional) {
+        await advanceInterstitials(c, (nodes) => !!findByText(nodes, s.text, false), 4);
+        target = await findOnScreenWithScroll(c, s.text, { scrolls: 3 });
       }
       if (!target && s.optional) continue;
       if (!target) return fail(`"${s.text}" is not on the screen`);

@@ -5,8 +5,14 @@
  *    buttons and links first, and the first screen that shows them is treated as the target screen.
  * 2. Optional path (Setup → Screen path). Prefer naming the destination — you do not need every
  *    intermediate tap (tutorials, Next, Get Started are advanced automatically):
- *      go to "Edit Profile"          reach that screen/section and stay there (no auto drill-in)
+ *      go to "Edit Profile"          reach that screen/tab/hub and stay there (no auto drill-in)
  *      go into "Section Name"        enter a content card under that mid-screen section (explicit inside)
+ *      tap "Logout"                  exact button/row (actions like Logout — not go to)
+ *      flow logout                   E2E journey (not app-specific): dialog cancel + confirm
+ *      flow login                    E2E login with Test data
+ *      flow login-logout             login then logout
+ *      flow forgot-password          E2E reset entry (link → email → submit)
+ *      flow confirm "Delete Account" E2E for any on-screen action (dialog if present; else tap + continue)
  *      login                         log in with the test account from Test data
  *      open /cart                    web: URL or path; mobile: deep link (myapp://cart)
  *      tap "Shop"                    or: click "Shop" (exact item when you need a specific card)
@@ -15,7 +21,60 @@
  *      back
  *      wait 2
  *    Steps may also be on one line, separated by → or ->.
+ *
+ * Built-in `flow …` recipes = standard cross-app journeys (dropdown).
+ * App-specific actions = `flow confirm "Exact label"` (Cancel+Confirm when a sheet appears; otherwise tap E2E + functional).
+ * Longer custom journeys (checkout, onboarding, …) = chain go to / tap / type / wait.
+ * Add new cross-app recipes in JOURNEY_FLOWS only when the pattern is reusable.
  */
+
+/** Built-in E2E journey recipes — extend here (aliases → canonical name). */
+export const JOURNEY_FLOWS = {
+  logout: {
+    label: "Logout (cancel + confirm)",
+    aliases: ["logout", "signout", "sign-out", "log-out"],
+    needsTarget: false,
+  },
+  login: {
+    label: "Login",
+    aliases: ["login", "signin", "sign-in", "log-in"],
+    needsTarget: false,
+  },
+  "login-logout": {
+    label: "Login then logout",
+    aliases: ["login-logout", "signin-signout", "loginlogout"],
+    needsTarget: false,
+  },
+  "forgot-password": {
+    label: "Forgot password",
+    aliases: ["forgot-password", "forgotpassword", "reset-password", "forgot-password-reset"],
+    needsTarget: false,
+  },
+  /**
+   * Any on-screen action you type (Delete Account, Save, Share, …).
+   * If a Cancel/Confirm sheet appears → full dialog E2E; if not → tap applies and functional runs.
+   */
+  confirm: {
+    label: "Custom action (type your label)",
+    aliases: ["confirm", "confirm-dialog", "dialog", "action", "custom-action", "custom"],
+    needsTarget: true,
+  },
+} as const;
+
+export type AuthFlowName = keyof typeof JOURNEY_FLOWS;
+
+export function journeyNeedsTarget(name: AuthFlowName): boolean {
+  return JOURNEY_FLOWS[name].needsTarget;
+}
+
+export function parseJourneyFlowName(raw: string): AuthFlowName | null {
+  const key = raw.toLowerCase().replace(/[\s_]+/g, "-");
+  for (const [name, meta] of Object.entries(JOURNEY_FLOWS) as [AuthFlowName, (typeof JOURNEY_FLOWS)[AuthFlowName]][]) {
+    const aliases: readonly string[] = meta.aliases;
+    if (name === key || aliases.includes(key)) return name;
+  }
+  return null;
+}
 
 export type PathStep =
   | { kind: "login" }
@@ -25,7 +84,9 @@ export type PathStep =
   | { kind: "tap"; text: string; optional?: boolean }
   | { kind: "type"; value: string; field: string }
   | { kind: "back" }
-  | { kind: "wait"; seconds: number };
+  | { kind: "wait"; seconds: number }
+  /** `target` required when name is `confirm` (typed on-screen action label). */
+  | { kind: "flow"; name: AuthFlowName; target?: string };
 
 const unquote = (s: string) => s.trim().replace(/^["'“”‘’](.*)["'“”‘’]$/, "$1").trim();
 
@@ -45,7 +106,32 @@ export function parsePath(text: string): { steps: PathStep[]; errors: string[] }
   for (const line of lines) {
     let m: RegExpMatchArray | null;
     if (/^(log ?in|sign ?in)$/i.test(line)) steps.push({ kind: "login" });
-    else if ((m = line.match(/^(?:go into|go in to|go in|enter|open in|inside)\s+(.+)$/i))) {
+    else if ((m = line.match(/^flow\s+(.+)$/i))) {
+      const rest = m[1].trim();
+      // `flow confirm "Delete Account"` — target is the on-screen action label
+      const withTarget = rest.match(/^(confirm(?:-dialog)?|dialog)\s+(.+)$/i);
+      if (withTarget) {
+        const target = unquote(withTarget[2]);
+        if (!target) {
+          errors.push(`flow confirm needs an action label: flow confirm "Delete Account"`);
+        } else {
+          steps.push({ kind: "flow", name: "confirm", target });
+        }
+      } else {
+        const name = parseJourneyFlowName(unquote(rest));
+        if (!name) {
+          errors.push(
+            `Unknown flow "${unquote(rest)}". Standard: ${Object.keys(JOURNEY_FLOWS)
+              .filter((k) => k !== "confirm")
+              .join(", ")}. Custom confirm sheet: flow confirm "Exact label". Other app journeys: chain go to / tap / type.`,
+          );
+        } else if (journeyNeedsTarget(name)) {
+          errors.push(`flow ${name} needs an action label: flow confirm "Delete Account"`);
+        } else {
+          steps.push({ kind: "flow", name });
+        }
+      }
+    } else if ((m = line.match(/^(?:go into|go in to|go in|enter|open in|inside)\s+(.+)$/i))) {
       const target = unquote(m[1]);
       if (!target) errors.push(`Go into needs a section or area name: "${line}"`);
       else steps.push({ kind: "enter", text: target });
@@ -69,7 +155,10 @@ export function parsePath(text: string): { steps: PathStep[]; errors: string[] }
       else steps.push({ kind: "tap", text: textLabel, ...(m[1] || m[3] ? { optional: true } : {}) });
     } else if (/^(back|go back)$/i.test(line)) steps.push({ kind: "back" });
     else if ((m = line.match(/^wait\s+(\d+(?:\.\d+)?)\s*s?/i))) steps.push({ kind: "wait", seconds: Math.min(30, Number(m[1])) });
-    else errors.push(`Could not read: "${line}". Use go to "…", go into "…", login, open …, tap "…", tap? "…", type "…" into "…", back or wait N.`);
+    else
+      errors.push(
+        `Could not read: "${line}". Use go to "…", go into "…", flow ${Object.keys(JOURNEY_FLOWS).join("|")}, login, open …, tap "…", tap? "…", type "…" into "…", back or wait N.`,
+      );
   }
   return { steps, errors };
 }
@@ -83,13 +172,17 @@ export const describeStep = (s: PathStep) =>
         ? `Go to "${s.text}"`
         : s.kind === "enter"
           ? `Go into "${s.text}"`
-          : s.kind === "tap"
-            ? `Tap "${s.text}"${s.optional ? " if shown" : ""}`
-            : s.kind === "type"
-              ? `Type "${/pass|pin|otp/i.test(s.field) ? "•••••" : s.value}" into "${s.field}"`
-              : s.kind === "back"
-                ? "Go back"
-                : `Wait ${s.seconds} s`;
+          : s.kind === "flow"
+            ? s.name === "confirm" && s.target
+              ? `Flow confirm "${s.target}"`
+              : `Flow ${s.name}`
+            : s.kind === "tap"
+              ? `Tap "${s.text}"${s.optional ? " if shown" : ""}`
+              : s.kind === "type"
+                ? `Type "${/pass|pin|otp/i.test(s.field) ? "•••••" : s.value}" into "${s.field}"`
+                : s.kind === "back"
+                  ? "Go back"
+                  : `Wait ${s.seconds} s`;
 
 /** One PathStep back to the line syntax agents parse. */
 export function formatPathStep(s: PathStep): string {
@@ -102,6 +195,8 @@ export function formatPathStep(s: PathStep): string {
       return `go to "${s.text}"`;
     case "enter":
       return `go into "${s.text}"`;
+    case "flow":
+      return s.name === "confirm" && s.target ? `flow confirm "${s.target}"` : `flow ${s.name}`;
     case "tap":
       return `${s.optional ? "tap?" : "tap"} "${s.text}"`;
     case "type":
