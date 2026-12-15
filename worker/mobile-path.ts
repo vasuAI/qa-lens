@@ -64,6 +64,11 @@ function hasPasswordField(nodes: UiNode[]) {
   return nodes.some((n) => n.editable && (n.password || PASSWORD_HINT.test(`${n.text} ${n.desc} ${n.id} ${labelAbove(nodes, n)}`)));
 }
 
+function looksLikeLoginWall(nodes: UiNode[]) {
+  if (hasPasswordField(nodes)) return true;
+  return nodes.some((n) => /^(log ?in|sign ?in)$/i.test((n.text || n.desc).trim()) && n.clickable);
+}
+
 /** Next / Get Started / Skip… — not "Continue" on a login form (that would submit credentials wrongly). */
 function forwardControl(nodes: UiNode[]) {
   const loginForm = hasPasswordField(nodes);
@@ -373,6 +378,12 @@ const DANGEROUS_NAV =
 const FORM_ACTION_RE = /^(save|update|submit|apply|done)\b/i;
 /** Destructive / session actions are buttons, not screens — use path `tap`, not `go to`. */
 const ACTION_DESTINATION = /^(log ?out|sign ?out|delete( account)?|remove( account)?|uninstall|deactivate)$/i;
+/** Auth wall screens — not free-explored; reach via short logout when already signed in. */
+const AUTH_WALL_DESTINATION = /^(log ?in|sign ?in)$/i;
+const LOGOUT_FIND_LABELS = ["Logout", "Log out", "Sign out", "Sign Out"];
+const HUB_TAB_RE = /^(more|menu|settings?|account|profile|me)$/i;
+const CANCEL_SHEET_RE = /^(cancel|no|dismiss|stay|keep me|not now|go back)$/i;
+const LOGOUT_CONFIRM_RE = /^(yes[,.]?\s*)?(log ?out|sign ?out)$/i;
 const UNIT_CHIP = /^(ft|cm|kg|lb|lbs|in|mm|m|oz)$/i;
 const FIELD_CAPTION = /^(height|weight|age|name|email|phone|dob|date of birth|gender)$/i;
 
@@ -592,10 +603,79 @@ function languageChoice(nodes: UiNode[]) {
 }
 
 /**
+ * `go to "Login"` / Sign in — land on the auth wall for UI + functional checks.
+ * If already signed in: short hub logout (More → Logout → confirm). Never wander Home/Insights.
+ */
+async function reachLoginWall(c: PathCtx): Promise<{ ok: true } | { ok: false; why: string }> {
+  await advanceInterstitials(c, looksLikeLoginWall, 6);
+  if (looksLikeLoginWall(await stable(c))) return { ok: true };
+
+  const findLogout = async (scrolls: number) =>
+    findAnyLabelWithScroll(c, LOGOUT_FIND_LABELS, { scrolls, excludeTabBar: true });
+
+  let hit = await findLogout(0);
+  if (!hit) {
+    const nodes = await stable(c);
+    const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
+    const hubs = nodes
+      .filter((n) => {
+        if (!n.clickable || n.editable) return false;
+        const lab = (n.text || n.desc).trim();
+        if (!HUB_TAB_RE.test(lab)) return false;
+        const h = n.bounds[3] - n.bounds[1];
+        return n.bounds[1] > maxY * 0.84 && h < maxY * 0.16;
+      })
+      .sort((a, b) => {
+        const rank = (lab: string) => (/^(more|menu)$/i.test(lab) ? 0 : /^settings?$/i.test(lab) ? 1 : 2);
+        return rank((a.text || a.desc).trim()) - rank((b.text || b.desc).trim()) || b.bounds[0] - a.bounds[0];
+      });
+    const tried = new Set<string>();
+    for (const hub of hubs.slice(0, 3)) {
+      const k = `${(hub.text || hub.desc).trim()}|${hub.bounds.join(",")}`;
+      if (tried.has(k)) continue;
+      tried.add(k);
+      await c.device.tap(...center(hub));
+      await sleep(1400);
+      hit = (await findLogout(0)) ?? (await findLogout(3));
+      if (hit) break;
+    }
+  }
+  if (!hit) hit = await findLogout(3);
+  if (!hit) {
+    return {
+      ok: false,
+      why: `"Login" wall not reached (when signed in: More → Logout). Will not explore Insights/Home — use go to "More" or flow logout first if needed.`,
+    };
+  }
+
+  await c.device.tap(...center(hit.node));
+  await sleep(1600);
+  let nodes = await stable(c);
+  const confirm =
+    nodes.find((n) => n.clickable && LOGOUT_CONFIRM_RE.test((n.text || n.desc).trim())) ??
+    (await findOnScreenWithScroll(c, "Yes, Logout", { scrolls: 2 })) ??
+    nodes.find((n) => n.clickable && /^(yes|confirm|ok)$/i.test((n.text || n.desc).trim()) && !CANCEL_SHEET_RE.test((n.text || n.desc).trim()));
+  if (confirm) {
+    await c.device.tap(...center(confirm));
+    await sleep(2200);
+  }
+
+  nodes = await stable(c);
+  if (looksLikeLoginWall(nodes)) return { ok: true };
+  return {
+    ok: false,
+    why: `"Login" was not reached after a short logout path. Check More → Logout, or use flow login.`,
+  };
+}
+
+/**
  * Navigate to a named screen — generic for any label (tabs like Insights/Logs, or nested screens).
  * Tab-bar labels alone do not count as arrived (they stay visible on every screen).
+ * `go to "Login"` uses a short auth-wall path (no free explore).
  */
 export async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true } | { ok: false; why: string }> {
+  if (AUTH_WALL_DESTINATION.test(text.trim())) return reachLoginWall(c);
+
   let loggedIn = false;
   const tried = new Set<string>();
   const opened: string[] = [];
@@ -611,7 +691,7 @@ export async function reachScreen(c: PathCtx, text: string): Promise<{ ok: true 
 
     if (arrived(nodes)) return { ok: true };
 
-    // 1) Login when needed.
+    // 1) Login when needed to reach other screens — never when the destination itself is Login.
     if (!loggedIn && hasPasswordField(nodes) && testAccount(c.testData).email) {
       const r = await loginHere(c);
       if (!r.ok) return { ok: false, why: r.why ?? "Login failed while going to the screen" };

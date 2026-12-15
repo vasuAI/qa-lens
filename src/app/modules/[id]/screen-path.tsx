@@ -214,8 +214,9 @@ export function ScreenPathField({
         <div className="label">How path works</div>
         <ul className="grid gap-1 text-[13px] text-muted">
           <li>
-            <span className="text-ink">go to</span> — screens / tabs / hubs (Home, More, Edit Profile). Stops when that
-            label is on screen (no auto open of cards).
+            <span className="text-ink">go to</span> — screens / tabs / hubs (Home, More, Edit Profile).{" "}
+            <code>go to &quot;Login&quot;</code> opens the login wall (short logout if signed in) for UI + functional —
+            not a free explore. Stops when that label/wall is on screen (no auto open of cards).
           </li>
           <li>
             <span className="text-ink">go into</span> — open one content tile under a mid-page section (no card title
