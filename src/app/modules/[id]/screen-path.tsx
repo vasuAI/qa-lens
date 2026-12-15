@@ -67,7 +67,9 @@ function trailLabel(s: PathStep): string {
     case "enter":
       return s.text ? `↳ ${s.text}` : "Go into…";
     case "flow":
-      return s.name === "confirm" && s.target ? `confirm "${s.target}"` : `flow ${s.name}`;
+      return s.name === "confirm" && s.target
+        ? `E2E "${s.target}"`
+        : JOURNEY_FLOWS[s.name].label;
     case "tap":
       return s.text ? (s.optional ? `${s.text}?` : s.text) : "Tap…";
     case "type":
@@ -98,7 +100,7 @@ function builderErrors(steps: PathStep[]): string[] {
     if (s.kind === "enter" && !s.text.trim()) errors.push(`Step ${n}: add the section/area to go into (e.g. Learning Lounge)`);
     if (s.kind === "open" && !s.target.trim()) errors.push(`Step ${n}: add a URL or app deep link`);
     if (s.kind === "flow" && journeyNeedsTarget(s.name) && !(s.target || "").trim()) {
-      errors.push(`Step ${n}: type the on-screen action label (e.g. Delete Account or Save)`);
+      errors.push(`Step ${n}: type the screen or area name (e.g. Logs, More, Edit Profile)`);
     }
     if (s.kind === "type" && (!s.value.trim() || !s.field.trim())) errors.push(`Step ${n}: add both the value and the field label`);
   });
@@ -456,14 +458,14 @@ export function ScreenPathField({
                           className="field text-sm"
                           value={s.target || ""}
                           onChange={(e) => setStep(i, { kind: "flow", name: "confirm", target: e.target.value })}
-                          placeholder="Type exact on-screen label, e.g. Delete Account or Save"
-                          aria-label="Custom action label"
+                          placeholder="Screen or area name, e.g. Logs or Edit Profile"
+                          aria-label="Screen E2E name"
                         />
                       )}
                       <p className="text-[12.5px] text-muted">
                         {journeyNeedsTarget(s.name)
-                          ? "Type any label from your app. With a Yes/No sheet → Cancel + Confirm E2E; without a sheet → tap still passes and functional tests the screen."
-                          : "Standard cross-app recipes. For any other control choose Custom action and type its label; multi-step flows = Go to / Tap / Type."}
+                          ? "Reaches that screen/area, then runs full UI + functional E2E around it (not Cancel/Confirm-only). Nested deeper? Add Go to / Tap before this step."
+                          : "Standard auth recipes (logout/login/forgot). For any other screen choose Screen E2E and type its name — full testing on that destination."}
                       </p>
                     </div>
                   )}

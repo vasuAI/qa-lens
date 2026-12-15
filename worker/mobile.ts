@@ -14,7 +14,16 @@ import type { AuthFlowResult } from "./auth-flow";
 import { runFunctionalTests, type FormScreen, type ScreenUnderTest, type TestResult } from "./functional";
 import { loginHere, runPath } from "./mobile-path";
 import { honourRunControl, isRunStoppedError, RunStoppedError } from "./run-control";
-import { describeStep, EMAIL_HINT, hasLoginCredentials, keywordHits, parsePath, PASSWORD_HINT, storyKeywords } from "../src/lib/flow";
+import {
+  AUTH_OWNED_FLOWS,
+  describeStep,
+  EMAIL_HINT,
+  hasLoginCredentials,
+  keywordHits,
+  parsePath,
+  PASSWORD_HINT,
+  storyKeywords,
+} from "../src/lib/flow";
 
 const MAX_STEPS = Number(process.env.MOBILE_MAX_STEPS) || 50;
 const SETTLE_MS = 2000;
@@ -505,14 +514,19 @@ export async function runMobileAgent(
       const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
       const screenList = [...underTest.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
       const lastStep = pathSteps[pathSteps.length - 1];
-      // `flow logout` / `flow confirm "…"` already owns E2E — do not run login-wall forms or
-      // generic screen probes afterward (that would re-test login / wander beyond the path).
-      const flowOwnsFunctional = !!lastStep && lastStep.kind === "flow";
+      // Auth flows (logout/login/forgot) own E2E — skip post login-wall probes.
+      // Custom Screen E2E (`flow confirm "Logs"`) must still run full UI + functional on that destination.
+      const flowOwnsFunctional =
+        !!lastStep && lastStep.kind === "flow" && AUTH_OWNED_FLOWS.has(lastStep.name);
       const screensForSuite = flowOwnsFunctional ? [] : screenList;
       const formsForSuite = flowOwnsFunctional ? [] : formList;
       if (flowOwnsFunctional) {
         await note(
-          `Functional testing: journey flow "${lastStep.name}" only — not re-testing login wall or other screens after the flow`,
+          `Functional testing: auth journey "${lastStep.name}" only — not re-testing login wall or other screens after the flow`,
+        );
+      } else if (lastStep?.kind === "flow" && lastStep.name === "confirm") {
+        await note(
+          `Functional testing: Screen E2E for "${lastStep.target || "destination"}" — full UI/functional on that screen`,
         );
       }
       if (!screensForSuite.length && !formsForSuite.length && !authFlowResults.length) {
