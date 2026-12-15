@@ -22,6 +22,7 @@ import {
   type ApiCheck,
   type CheckResult,
 } from "../src/lib/ai";
+import { honourRunControl, isRunStoppedError, RunStoppedError } from "./run-control";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -102,9 +103,17 @@ async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
   const log: string[] = [];
   const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
     log.push(`${new Date().toISOString().slice(11, 19)}  ${line}`);
-    await db.run.update({ where: { id: runId }, data: { ...data, log: log.join("\n") } });
+    const cur = await db.run.findUnique({ where: { id: runId }, select: { status: true } });
+    if (!cur || cur.status === "CANCELLED") throw new RunStoppedError();
+    const { status: nextStatus, ...rest } = data;
+    const status = cur.status === "PAUSED" ? "PAUSED" : nextStatus === undefined ? undefined : nextStatus;
+    await db.run.update({
+      where: { id: runId },
+      data: { ...rest, ...(status !== undefined ? { status } : {}), log: log.join("\n") },
+    });
   };
   try {
+    await honourRunControl(runId);
     await note(`Started (AI mode: ${aiMode()})`, { status: "RUNNING", startedAt: new Date() });
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
     if (!mod.apiBaseUrl) throw new Error("Add the API base URL in Setup before running the API agent.");
@@ -195,12 +204,25 @@ async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
     }
     await note(`Done: ${findings.length} issues found`, { status: "DONE", finishedAt: new Date() });
   } catch (err) {
+    if (isRunStoppedError(err)) {
+      console.log(`[run-api-agent] ${runId} stopped by user`);
+      log.push(`${new Date().toISOString().slice(11, 19)}  Stopped by you`);
+      await db.run.update({
+        where: { id: runId },
+        data: { status: "CANCELLED", error: "Stopped by you", finishedAt: new Date(), log: log.join("\n") },
+      });
+      return;
+    }
     console.error("[run-api-agent]", err);
-    await note(`Failed: ${(err as Error).message}`, {
-      status: "FAILED",
-      error: (err as Error).message,
-      finishedAt: new Date(),
-    });
+    try {
+      await note(`Failed: ${(err as Error).message}`, {
+        status: "FAILED",
+        error: (err as Error).message,
+        finishedAt: new Date(),
+      });
+    } catch (e) {
+      if (!isRunStoppedError(e)) throw e;
+    }
   }
 }
 
@@ -228,11 +250,18 @@ async function main() {
   // Only one worker runs, so a run still marked RUNNING now was cut off when the worker stopped
   // (restart, crash, Ctrl-C). Close it so it stops showing as live and does not block its agent.
   const stamp = new Date().toTimeString().slice(0, 8);
-  const orphans = await db.run.findMany({ where: { status: "RUNNING" }, select: { id: true, log: true } });
+  const orphans = await db.run.findMany({
+    where: { status: { in: ["RUNNING", "PAUSED"] } },
+    select: { id: true, log: true },
+  });
   for (const r of orphans) {
     await db.run.update({
       where: { id: r.id },
-      data: { status: "FAILED", log: `${r.log.trimEnd()}\n${stamp}  Stopped: the worker restarted while this run was in progress. Start it again.\n` },
+      data: {
+        status: "FAILED",
+        finishedAt: new Date(),
+        log: `${r.log.trimEnd()}\n${stamp}  Stopped: the worker restarted while this run was in progress. Start it again.\n`,
+      },
     });
   }
   if (orphans.length) console.log(`[worker] closed ${orphans.length} run(s) cut off by the last restart`);

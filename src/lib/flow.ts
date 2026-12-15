@@ -12,7 +12,7 @@
  *      flow login                    E2E login with Test data
  *      flow login-logout             login then logout
  *      flow forgot-password          E2E reset entry (link → email → submit)
- *      flow confirm "Delete Account" E2E for any on-screen action (dialog if present; else tap + continue)
+ *      flow confirm "Logs"           E2E that screen/area (reach + full UI/functional on it)
  *      login                         log in with the test account from Test data
  *      open /cart                    web: URL or path; mobile: deep link (myapp://cart)
  *      tap "Shop"                    or: click "Shop" (exact item when you need a specific card)
@@ -23,8 +23,9 @@
  *    Steps may also be on one line, separated by → or ->.
  *
  * Built-in `flow …` recipes = standard cross-app journeys (dropdown).
- * App-specific actions = `flow confirm "Exact label"` (Cancel+Confirm when a sheet appears; otherwise tap E2E + functional).
- * Longer custom journeys (checkout, onboarding, …) = chain go to / tap / type / wait.
+ * Custom screen/area = `flow confirm "Logs"` (or Custom in UI): reach that place and run full UI + functional there.
+ * Built-in auth recipes (logout/login/forgot) stay dialog/session E2E only.
+ * Longer multi-step journeys = chain go to / tap / type / wait.
  * Add new cross-app recipes in JOURNEY_FLOWS only when the pattern is reusable.
  */
 
@@ -41,7 +42,7 @@ export const JOURNEY_FLOWS = {
     needsTarget: false,
   },
   "login-logout": {
-    label: "Login then logout",
+    label: "Login - logout",
     aliases: ["login-logout", "signin-signout", "loginlogout"],
     needsTarget: false,
   },
@@ -51,17 +52,25 @@ export const JOURNEY_FLOWS = {
     needsTarget: false,
   },
   /**
-   * Any on-screen action you type (Delete Account, Save, Share, …).
-   * If a Cancel/Confirm sheet appears → full dialog E2E; if not → tap applies and functional runs.
+   * Type a screen / section / control name (Logs, More, Edit Profile, …).
+   * Agent reaches it and runs the full destination UI + functional suite — not confirm-dialog-only.
    */
   confirm: {
-    label: "Custom action (type your label)",
-    aliases: ["confirm", "confirm-dialog", "dialog", "action", "custom-action", "custom"],
+    label: "Screen E2E (type name)",
+    aliases: ["confirm", "confirm-dialog", "dialog", "action", "custom-action", "custom", "screen", "area"],
     needsTarget: true,
   },
 } as const;
 
 export type AuthFlowName = keyof typeof JOURNEY_FLOWS;
+
+/** Auth recipes own their E2E checks; custom screen flow still runs the normal functional suite. */
+export const AUTH_OWNED_FLOWS: ReadonlySet<AuthFlowName> = new Set([
+  "logout",
+  "login",
+  "login-logout",
+  "forgot-password",
+]);
 
 export function journeyNeedsTarget(name: AuthFlowName): boolean {
   return JOURNEY_FLOWS[name].needsTarget;
@@ -85,7 +94,7 @@ export type PathStep =
   | { kind: "type"; value: string; field: string }
   | { kind: "back" }
   | { kind: "wait"; seconds: number }
-  /** `target` required when name is `confirm` (typed on-screen action label). */
+  /** `target` required when name is `confirm` (typed screen / area name for Screen E2E). */
   | { kind: "flow"; name: AuthFlowName; target?: string };
 
 const unquote = (s: string) => s.trim().replace(/^["'“”‘’](.*)["'“”‘’]$/, "$1").trim();
@@ -108,12 +117,14 @@ export function parsePath(text: string): { steps: PathStep[]; errors: string[] }
     if (/^(log ?in|sign ?in)$/i.test(line)) steps.push({ kind: "login" });
     else if ((m = line.match(/^flow\s+(.+)$/i))) {
       const rest = m[1].trim();
-      // `flow confirm "Delete Account"` — target is the on-screen action label
-      const withTarget = rest.match(/^(confirm(?:-dialog)?|dialog)\s+(.+)$/i);
+      // `flow confirm "Logs"` / `flow screen "Logs"` / `flow custom "Logs"` — Screen E2E target
+      const withTarget = rest.match(
+        /^(confirm(?:-dialog)?|dialog|custom(?:-action)?|action|screen|area)\s+(.+)$/i,
+      );
       if (withTarget) {
         const target = unquote(withTarget[2]);
         if (!target) {
-          errors.push(`flow confirm needs an action label: flow confirm "Delete Account"`);
+          errors.push(`Screen E2E needs a name: flow confirm "Logs"`);
         } else {
           steps.push({ kind: "flow", name: "confirm", target });
         }
@@ -123,10 +134,10 @@ export function parsePath(text: string): { steps: PathStep[]; errors: string[] }
           errors.push(
             `Unknown flow "${unquote(rest)}". Standard: ${Object.keys(JOURNEY_FLOWS)
               .filter((k) => k !== "confirm")
-              .join(", ")}. Custom confirm sheet: flow confirm "Exact label". Other app journeys: chain go to / tap / type.`,
+              .join(", ")}. Screen E2E: flow confirm "Logs". Other journeys: chain go to / tap / type.`,
           );
         } else if (journeyNeedsTarget(name)) {
-          errors.push(`flow ${name} needs an action label: flow confirm "Delete Account"`);
+          errors.push(`flow ${name} needs a screen name: flow confirm "Logs"`);
         } else {
           steps.push({ kind: "flow", name });
         }
@@ -174,8 +185,8 @@ export const describeStep = (s: PathStep) =>
           ? `Go into "${s.text}"`
           : s.kind === "flow"
             ? s.name === "confirm" && s.target
-              ? `Flow confirm "${s.target}"`
-              : `Flow ${s.name}`
+              ? `${JOURNEY_FLOWS.confirm.label}: "${s.target}"`
+              : `Flow: ${JOURNEY_FLOWS[s.name].label}`
             : s.kind === "tap"
               ? `Tap "${s.text}"${s.optional ? " if shown" : ""}`
               : s.kind === "type"

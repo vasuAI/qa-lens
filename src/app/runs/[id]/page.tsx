@@ -7,6 +7,7 @@ import { requireUser } from "@/lib/auth";
 import { runFileUrl } from "@/lib/storage";
 import { REVIEW_THRESHOLD } from "@/lib/ui";
 import { AutoRefresh } from "@/app/modules/[id]/client";
+import { RunControls } from "@/app/modules/[id]/run-controls";
 
 type Step = { n: number; file: string; action: string; screen: string; url?: string; loadMs?: number | null };
 type FnResult = { id: string; screen: string; title: string; status: "PASS" | "FAIL" | "SKIP"; expected: string; actual: string; file?: string };
@@ -52,7 +53,7 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
   const device = find(/(?:Device|Browser): (.+)$/);
   const build = find(/Installing (.+)$/);
   const target = find(/Target (?:screen|page): "([^"]+)"/);
-  const running = run.status === "QUEUED" || run.status === "RUNNING";
+  const running = run.status === "QUEUED" || run.status === "RUNNING" || run.status === "PAUSED";
   const isExplore = ["Mobile", "iOS", "Web"].includes(run.agent);
 
   // ----- what limited or troubled the run (from the agent's own log) -----
@@ -106,7 +107,26 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
   const skipped = results.filter((r) => r.status === "SKIP").length;
   const sevCount = (list: { severity: Severity }[]) => SEV_ORDER.map((s) => [s, list.filter((i) => i.severity === s).length] as const).filter(([, n]) => n);
   const runLabel = AGENT_NAME[run.agent] ?? run.agent;
-  const statusBadge = run.status === "DONE" ? "b-ok" : run.status === "FAILED" ? "b-blocker" : "b-accent";
+  const statusBadge =
+    run.status === "DONE"
+      ? "b-ok"
+      : run.status === "FAILED" || run.status === "CANCELLED"
+        ? "b-blocker"
+        : run.status === "PAUSED"
+          ? "b-major"
+          : "b-accent";
+  const statusLabel =
+    run.status === "DONE"
+      ? "Done"
+      : run.status === "FAILED"
+        ? "Failed"
+        : run.status === "CANCELLED"
+          ? "Stopped"
+          : run.status === "QUEUED"
+            ? "Queued"
+            : run.status === "PAUSED"
+              ? "Paused"
+              : "Running";
 
   return (
     <div className="grid gap-5">
@@ -126,7 +146,7 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
           </div>
           <div className="mt-1 flex items-center gap-2.5">
             <h1 className="text-[22px] font-semibold">{runLabel} run</h1>
-            <span className={`badge ${statusBadge}`}>{run.status === "DONE" ? "Done" : run.status === "FAILED" ? "Failed" : run.status === "QUEUED" ? "Queued" : "Running"}</span>
+            <span className={`badge ${statusBadge}`}>{statusLabel}</span>
           </div>
           <p className="mt-0.5 text-[13.5px] text-muted">
             {[run.createdAt.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }), total ? dur(total) : null, build, device]
@@ -134,7 +154,8 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
               .join(" · ")}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <RunControls runId={run.id} moduleId={mod.id} status={run.status} />
           <Link href={`/modules/${mod.id}?tab=run`} className="btn">
             All runs
           </Link>

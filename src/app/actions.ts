@@ -389,6 +389,73 @@ export async function startWebDesignCompare(fd: FormData) {
   redirect(`/modules/${moduleId}?tab=run`);
 }
 
+/** Pause a live run — worker waits between steps until Resume or Stop. */
+export async function pauseRun(fd: FormData) {
+  await requireUser("QA");
+  const runId = str(fd, "runId");
+  const moduleId = str(fd, "moduleId");
+  if (!runId) return;
+  const run = await db.run.findUnique({ where: { id: runId }, select: { status: true, log: true } });
+  if (!run) return;
+  if (run.status === "RUNNING" || run.status === "QUEUED") {
+    const stamp = new Date().toTimeString().slice(0, 8);
+    await db.run.update({
+      where: { id: runId },
+      data: {
+        status: "PAUSED",
+        log: `${(run.log || "").trimEnd()}\n${stamp}  Paused by you\n`,
+      },
+    });
+  }
+  revalidatePath(`/modules/${moduleId}`, "page");
+  revalidatePath(`/runs/${runId}`, "page");
+}
+
+/** Resume a paused run. */
+export async function resumeRun(fd: FormData) {
+  await requireUser("QA");
+  const runId = str(fd, "runId");
+  const moduleId = str(fd, "moduleId");
+  if (!runId) return;
+  const run = await db.run.findUnique({ where: { id: runId }, select: { status: true, log: true, startedAt: true } });
+  if (run?.status === "PAUSED") {
+    const stamp = new Date().toTimeString().slice(0, 8);
+    await db.run.update({
+      where: { id: runId },
+      data: {
+        status: run.startedAt ? "RUNNING" : "QUEUED",
+        log: `${(run.log || "").trimEnd()}\n${stamp}  Resumed\n`,
+      },
+    });
+  }
+  revalidatePath(`/modules/${moduleId}`, "page");
+  revalidatePath(`/runs/${runId}`, "page");
+}
+
+/** Stop / cancel a queued, running, or paused run. */
+export async function stopRun(fd: FormData) {
+  await requireUser("QA");
+  const runId = str(fd, "runId");
+  const moduleId = str(fd, "moduleId");
+  if (!runId) return;
+  const run = await db.run.findUnique({ where: { id: runId }, select: { status: true, log: true } });
+  if (!run) return;
+  if (run.status === "RUNNING" || run.status === "QUEUED" || run.status === "PAUSED") {
+    const stamp = new Date().toTimeString().slice(0, 8);
+    await db.run.update({
+      where: { id: runId },
+      data: {
+        status: "CANCELLED",
+        error: "Stopped by you",
+        finishedAt: new Date(),
+        log: `${(run.log || "").trimEnd()}\n${stamp}  Stopped by you\n`,
+      },
+    });
+  }
+  revalidatePath(`/modules/${moduleId}`, "page");
+  revalidatePath(`/runs/${runId}`, "page");
+}
+
 export type UploadedStory = {
   id: string;
   name: string;

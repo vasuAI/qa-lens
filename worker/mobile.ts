@@ -13,7 +13,17 @@ import { aiMode, reviewScreen } from "../src/lib/ai";
 import type { AuthFlowResult } from "./auth-flow";
 import { runFunctionalTests, type FormScreen, type ScreenUnderTest, type TestResult } from "./functional";
 import { loginHere, runPath } from "./mobile-path";
-import { describeStep, EMAIL_HINT, hasLoginCredentials, keywordHits, parsePath, PASSWORD_HINT, storyKeywords } from "../src/lib/flow";
+import { honourRunControl, isRunStoppedError, RunStoppedError } from "./run-control";
+import {
+  AUTH_OWNED_FLOWS,
+  describeStep,
+  EMAIL_HINT,
+  hasLoginCredentials,
+  keywordHits,
+  parsePath,
+  PASSWORD_HINT,
+  storyKeywords,
+} from "../src/lib/flow";
 
 const MAX_STEPS = Number(process.env.MOBILE_MAX_STEPS) || 50;
 const SETTLE_MS = 2000;
@@ -55,10 +65,20 @@ export async function runMobileAgent(
   const steps: Step[] = [];
   const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
     log.push(`${new Date().toISOString().slice(11, 19)}  ${line}`);
-    await db.run.update({ where: { id: runId }, data: { ...data, log: log.join("\n"), steps } });
+    const cur = await db.run.findUnique({ where: { id: runId }, select: { status: true } });
+    if (!cur || cur.status === "CANCELLED") throw new RunStoppedError();
+    // While paused, keep writing the log but never force status back to RUNNING.
+    const { status: nextStatus, ...rest } = data;
+    const status =
+      cur.status === "PAUSED" ? "PAUSED" : nextStatus === undefined ? undefined : nextStatus;
+    await db.run.update({
+      where: { id: runId },
+      data: { ...rest, ...(status !== undefined ? { status } : {}), log: log.join("\n"), steps },
+    });
   };
 
   try {
+    await honourRunControl(runId);
     await note(
       `Started (AI mode: ${aiMode()}, ${opts.useTestAccount ? "logging in with the test account" : "without logging in"}, ${freshInstall ? "fresh install" : "reuse app state"})`,
       {
@@ -126,7 +146,7 @@ export async function runMobileAgent(
     if (keywords.length) await note(`Story keywords (tapped first): ${keywords.join(", ")}`);
     const { steps: pathSteps, errors: pathErrors } = parsePath(mod.targetPath);
     for (const e of pathErrors) await note(`Path: ${e}`);
-    const pctx = { device, pkg, testData: opts.useTestAccount ? mod.testData : "" };
+    const pctx = { device, pkg, testData: opts.useTestAccount ? mod.testData : "", runId };
     let baseRoute: string[] = []; // replayed after every fresh start
     let target: { title: string; from: string; hits: number } | null = null;
     let reachedByPath = false;
@@ -225,6 +245,7 @@ export async function runMobileAgent(
     let lastPick: string | null = null;
 
     for (let n = 1; n <= MAX_STEPS; n++) {
+      await honourRunControl(runId);
       // Did the last action crash or freeze the app?
       let crash = await device.crashLog();
       const alive = await device.pid();
@@ -467,6 +488,7 @@ export async function runMobileAgent(
     }
 
     // ----- functional tests: screen suite (destination) + form suite -----
+    await honourRunControl(runId);
     // Path / keep-login: no data wipe between scenarios. Free explore + fresh install still wipes.
     // Path failed: never run functional on the rest of the app — fix the path and re-run.
     if (!doFunctional) {
@@ -492,14 +514,19 @@ export async function runMobileAgent(
       const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
       const screenList = [...underTest.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
       const lastStep = pathSteps[pathSteps.length - 1];
-      // `flow logout` / `flow confirm "…"` already owns E2E — do not run login-wall forms or
-      // generic screen probes afterward (that would re-test login / wander beyond the path).
-      const flowOwnsFunctional = !!lastStep && lastStep.kind === "flow";
+      // Auth flows (logout/login/forgot) own E2E — skip post login-wall probes.
+      // Custom Screen E2E (`flow confirm "Logs"`) must still run full UI + functional on that destination.
+      const flowOwnsFunctional =
+        !!lastStep && lastStep.kind === "flow" && AUTH_OWNED_FLOWS.has(lastStep.name);
       const screensForSuite = flowOwnsFunctional ? [] : screenList;
       const formsForSuite = flowOwnsFunctional ? [] : formList;
       if (flowOwnsFunctional) {
         await note(
-          `Functional testing: journey flow "${lastStep.name}" only — not re-testing login wall or other screens after the flow`,
+          `Functional testing: auth journey "${lastStep.name}" only — not re-testing login wall or other screens after the flow`,
+        );
+      } else if (lastStep?.kind === "flow" && lastStep.name === "confirm") {
+        await note(
+          `Functional testing: Screen E2E for "${lastStep.target || "destination"}" — full UI/functional on that screen`,
         );
       }
       if (!screensForSuite.length && !formsForSuite.length && !authFlowResults.length) {
@@ -601,8 +628,21 @@ export async function runMobileAgent(
       completed: steps.length || MAX_STEPS,
     });
   } catch (err) {
+    if (isRunStoppedError(err)) {
+      console.log(`[run-mobile-agent] ${runId} stopped by user`);
+      log.push(`${new Date().toISOString().slice(11, 19)}  Stopped by you`);
+      await db.run.update({
+        where: { id: runId },
+        data: { status: "CANCELLED", error: "Stopped by you", finishedAt: new Date(), log: log.join("\n"), steps },
+      });
+      return;
+    }
     console.error("[run-mobile-agent]", err);
-    await note(`Failed: ${(err as Error).message}`, { status: "FAILED", error: (err as Error).message, finishedAt: new Date() });
+    try {
+      await note(`Failed: ${(err as Error).message}`, { status: "FAILED", error: (err as Error).message, finishedAt: new Date() });
+    } catch (e) {
+      if (!isRunStoppedError(e)) throw e;
+    }
   }
 }
 
