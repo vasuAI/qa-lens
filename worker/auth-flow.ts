@@ -2,7 +2,8 @@
  * End-to-end journey flows (generic recipes — not product-specific screens).
  *
  * Path: `flow logout` | `flow login` | `flow login-logout` | `flow forgot-password`
- *       | `flow confirm "Logs"` (reach that screen/area → full UI + functional suite)
+ *       | `flow confirm "…"` (custom flow: built-in recipe / action confirm-sheet)
+ *       | `flow area "Logs"` (custom screen/area: reach + full UI/functional)
  *
  * ALL recipes share a short-search policy (not Logout-only):
  *   visible now → hub tabs (More/…) before scrolling Home → scroll only on hub screens.
@@ -11,7 +12,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { center, sleep, type UiNode } from "../src/lib/android";
-import { EMAIL_HINT, type AuthFlowName } from "../src/lib/flow";
+import { EMAIL_HINT, resolveBuiltInFromCustomTarget, type AuthFlowName } from "../src/lib/flow";
 import {
   findAnyLabelWithScroll,
   findOnScreenWithScroll,
@@ -271,7 +272,7 @@ type ConfirmDialogOpts = {
 
 /**
  * Generic confirm-sheet journey: find action → sheet → Cancel stays → Confirm applies.
- * Used by `flow logout`. Custom Screen E2E uses `runCustomScreenE2E` instead.
+ * Used by `flow logout` and Custom flow when the typed name is an on-screen action.
  */
 async function runConfirmDialogRecipe(
   c: PathCtx,
@@ -491,10 +492,10 @@ async function runLogoutRecipe(c: PathCtx, opts: FlowOpts, push: ReturnType<type
 }
 
 /**
- * Custom Screen E2E: reach the named screen/area, then leave destination for full UI + functional suite.
- * If the name is a destructive action with a confirm sheet, still cover Cancel → Confirm briefly.
+ * Custom flow (typed name): journey/action E2E only.
+ * Built-in names are handled by the caller. Here: on-screen action → cancel+confirm (+ functional after).
  */
-async function runCustomScreenE2E(
+async function runCustomFlow(
   c: PathCtx,
   opts: FlowOpts,
   push: ReturnType<typeof makePusher>,
@@ -502,100 +503,74 @@ async function runCustomScreenE2E(
   rawLabel: string,
 ) {
   const label = rawLabel.trim();
-  await opts.note(`Journey flow: Screen E2E "${label}" (reach + full UI/functional on this destination)`);
+  await opts.note(`Custom flow: "${label}" (journey/action E2E)`);
 
-  const reached = await reachScreen(c, label);
-  if (reached.ok) {
+  const action = await findActionControl(c, [label]);
+  if (!action.ok) {
     await push(
-      "flow-screen-reach",
-      `Reach "${label}"`,
-      "PASS",
-      "Screen / tab / section on screen",
-      `Arrived at "${label}"`,
-    );
-    // Soft-scroll once so below-fold content is available for the functional suite.
-    await findAnyLabelWithScroll(c, [label], { scrolls: 2, excludeTabBar: true });
-    await push(
-      "flow-screen-ready",
-      `Destination ready for full E2E`,
-      "PASS",
-      "UI + functional suite runs on this screen (not confirm-dialog-only)",
-      "Screen under test — probes/forms/story checks follow",
-    );
-    return { ok: true as const, results };
-  }
-
-  // Not a navigable screen name — try as an on-screen action (e.g. Delete Account).
-  const opened = await findActionControl(c, [label]);
-  if (!opened.ok) {
-    const reachWhy = "why" in reached ? reached.why : "";
-    await push(
-      "flow-screen-reach",
-      `Reach "${label}"`,
+      "flow-custom-find",
+      `Find action "${label}"`,
       "FAIL",
-      "Screen/tab via go-to, or action via hubs",
-      `${reachWhy} ${opened.why}`.trim(),
+      "On-screen action via short hub search (or type a built-in name like Logout)",
+      action.why,
     );
     return {
       ok: false as const,
-      why: `Could not reach "${label}" as a screen or action. Use go to "…" first if nested.`,
+      why: `Custom flow "${label}" not found as an action. For a tab/screen use Custom screen/area, or go to "…" first.`,
       results,
     };
   }
-  await push("flow-screen-reach", `Find "${label}"`, "PASS", "Action control on screen", `Found "${opened.label}"`);
 
-  const beforeTap = fingerprint(await appNodes(c));
-  await c.device.tap(...center(opened.node));
-  await sleep(1600);
-  let nodes = await appNodes(c);
-  let { cancel, confirm } = findCancelConfirm(nodes);
+  return runConfirmDialogRecipe(c, opts, push, results, {
+    labels: [label],
+    idPrefix: "flow-custom",
+    noteLine: `Custom flow: action "${label}" (short search → dialog if shown → cancel → confirm)`,
+    actionTitle: label,
+  });
+}
 
-  if (!cancel && !confirm) {
-    const changed = fingerprint(nodes) !== beforeTap;
+/**
+ * Custom screen/area: reach the named place, then full UI + functional suite on that destination.
+ */
+async function runAreaE2E(
+  c: PathCtx,
+  opts: FlowOpts,
+  push: ReturnType<typeof makePusher>,
+  results: AuthFlowResult[],
+  rawLabel: string,
+) {
+  const label = rawLabel.trim();
+  await opts.note(`Custom screen/area: "${label}" (reach + full UI/functional)`);
+
+  const reached = await reachScreen(c, label);
+  if (!reached.ok) {
+    const why = "why" in reached ? reached.why : `Could not reach "${label}"`;
     await push(
-      "flow-screen-action",
-      `Open / apply "${label}"`,
-      "PASS",
-      "Tap the control; full functional follows on the result screen",
-      changed ? "UI changed after tap" : "Tapped — functional will verify the screen",
+      "flow-area-reach",
+      `Reach "${label}"`,
+      "FAIL",
+      "Tab / screen / section (add go to before this if nested)",
+      why,
     );
-    return { ok: true as const, results };
+    return { ok: false as const, why, results };
   }
 
   await push(
-    "flow-screen-confirm-ui",
-    "Confirm sheet after action",
+    "flow-area-reach",
+    `Reach "${label}"`,
     "PASS",
-    "Cancel / Confirm when the app shows a sheet",
-    `Found ${[confirm && "confirm", cancel && "cancel"].filter(Boolean).join(" + ")}`,
+    "Tab / screen / section on screen",
+    `Arrived at "${label}"`,
   );
-
-  if (cancel) {
-    await c.device.tap(...center(cancel));
-    await sleep(1200);
-    await push("flow-screen-cancel", "Cancel dismisses safely", "PASS", "Cancel / No on the sheet", "Sheet dismissed");
-    const again = await findActionControl(c, [label]);
-    if (again.ok) {
-      await c.device.tap(...center(again.node));
-      await sleep(1600);
-      nodes = await appNodes(c);
-      ({ cancel, confirm } = findCancelConfirm(nodes));
-    }
-  }
-
-  if (confirm) {
-    await c.device.tap(...center(confirm));
-    await sleep(2000);
-    await push(
-      "flow-screen-confirm",
-      `Confirm "${label}"`,
-      "PASS",
-      "Confirm applies; functional suite checks the result",
-      "Confirmed",
-    );
-  } else {
-    await push("flow-screen-confirm", `Confirm "${label}"`, "SKIP", "Confirm on sheet", "No confirm control");
-  }
+  // Reveal below-fold content so functional probes see more of the area.
+  await findAnyLabelWithScroll(c, [label], { scrolls: 3, excludeTabBar: true });
+  await push(
+    "flow-area-ready",
+    `Area ready for full E2E`,
+    "PASS",
+    "UI + functional suite (probes / forms / story) on this destination",
+    "Maximum relevant checks on this screen/area follow",
+  );
   return { ok: true as const, results };
 }
 
@@ -695,10 +670,25 @@ export async function runAuthFlow(
   if (name === "confirm") {
     const label = (target || "").trim();
     if (!label) {
-      await push("flow-screen-label", "Screen E2E name", "FAIL", 'flow confirm "Logs" (or type the screen name in Custom)', "Missing screen / area name");
-      return { ok: false, why: 'Screen E2E needs a name, e.g. flow confirm "Logs"', results };
+      await push("flow-custom-label", "Custom flow name", "FAIL", 'flow confirm "Logout"', "Missing flow name");
+      return { ok: false, why: 'Custom flow needs a name, e.g. flow confirm "Logout"', results };
     }
-    const r = await runCustomScreenE2E(c, opts, push, results, label);
+    const builtIn = resolveBuiltInFromCustomTarget(label);
+    if (builtIn) {
+      await opts.note(`Custom flow "${label}" → built-in ${builtIn}`);
+      return runAuthFlow(c, builtIn, opts);
+    }
+    const r = await runCustomFlow(c, opts, push, results, label);
+    if (!r.ok) return r;
+  }
+
+  if (name === "area") {
+    const label = (target || "").trim();
+    if (!label) {
+      await push("flow-area-label", "Custom screen/area name", "FAIL", 'flow area "Logs"', "Missing screen/area name");
+      return { ok: false, why: 'Custom screen/area needs a name, e.g. flow area "Logs"', results };
+    }
+    const r = await runAreaE2E(c, opts, push, results, label);
     if (!r.ok) return r;
   }
 

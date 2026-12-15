@@ -22,6 +22,7 @@ import {
   keywordHits,
   parsePath,
   PASSWORD_HINT,
+  resolveBuiltInFromCustomTarget,
   storyKeywords,
 } from "../src/lib/flow";
 
@@ -514,19 +515,30 @@ export async function runMobileAgent(
       const formList = [...forms.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
       const screenList = [...underTest.values()].sort((a, b) => Number(b.title === target?.title) - Number(a.title === target?.title));
       const lastStep = pathSteps[pathSteps.length - 1];
-      // Auth flows (logout/login/forgot) own E2E — skip post login-wall probes.
-      // Custom Screen E2E (`flow confirm "Logs"`) must still run full UI + functional on that destination.
+      // Auth flows own E2E — skip post probes. Custom that resolves to auth (type "Logout") too.
+      // Custom area/action otherwise still runs full UI + functional on the destination.
+      const customBuiltIn =
+        lastStep?.kind === "flow" && lastStep.name === "confirm" && lastStep.target
+          ? resolveBuiltInFromCustomTarget(lastStep.target)
+          : null;
       const flowOwnsFunctional =
-        !!lastStep && lastStep.kind === "flow" && AUTH_OWNED_FLOWS.has(lastStep.name);
+        !!lastStep &&
+        lastStep.kind === "flow" &&
+        (AUTH_OWNED_FLOWS.has(lastStep.name) || !!(customBuiltIn && AUTH_OWNED_FLOWS.has(customBuiltIn)));
       const screensForSuite = flowOwnsFunctional ? [] : screenList;
       const formsForSuite = flowOwnsFunctional ? [] : formList;
       if (flowOwnsFunctional) {
+        const owned = customBuiltIn || (lastStep.kind === "flow" ? lastStep.name : "");
         await note(
-          `Functional testing: auth journey "${lastStep.name}" only — not re-testing login wall or other screens after the flow`,
+          `Functional testing: auth journey "${owned}" only — not re-testing login wall or other screens after the flow`,
         );
       } else if (lastStep?.kind === "flow" && lastStep.name === "confirm") {
         await note(
-          `Functional testing: Screen E2E for "${lastStep.target || "destination"}" — full UI/functional on that screen`,
+          `Functional testing: custom flow "${lastStep.target || "destination"}" — UI/functional after the journey`,
+        );
+      } else if (lastStep?.kind === "flow" && lastStep.name === "area") {
+        await note(
+          `Functional testing: custom screen/area "${lastStep.target || "destination"}" — full UI/functional on that place`,
         );
       }
       if (!screensForSuite.length && !formsForSuite.length && !authFlowResults.length) {
