@@ -12,7 +12,8 @@
  *      flow login                    E2E login with Test data
  *      flow login-logout             login then logout
  *      flow forgot-password          E2E reset entry (link → email → submit)
- *      flow confirm "Logs"           E2E that screen/area (reach + full UI/functional on it)
+ *      flow confirm "Logout"         Custom flow: type a journey/action name (recipe or confirm-sheet E2E)
+ *      flow area "Logs"              Custom screen/area: reach that place + full UI/functional
  *      login                         log in with the test account from Test data
  *      open /cart                    web: URL or path; mobile: deep link (myapp://cart)
  *      tap "Shop"                    or: click "Shop" (exact item when you need a specific card)
@@ -23,9 +24,8 @@
  *    Steps may also be on one line, separated by → or ->.
  *
  * Built-in `flow …` recipes = standard cross-app journeys (dropdown).
- * Custom screen/area = `flow confirm "Logs"` (or Custom in UI): reach that place and run full UI + functional there.
- * Built-in auth recipes (logout/login/forgot) stay dialog/session E2E only.
- * Longer multi-step journeys = chain go to / tap / type / wait.
+ * Two typed options: Custom flow (journey/action) and Custom screen/area (destination UI+functional).
+ * Go to = navigate only. Flow = test related journey/area end-to-end.
  * Add new cross-app recipes in JOURNEY_FLOWS only when the pattern is reusable.
  */
 
@@ -52,19 +52,31 @@ export const JOURNEY_FLOWS = {
     needsTarget: false,
   },
   /**
-   * Type a screen / section / control name (Logs, More, Edit Profile, …).
-   * Agent reaches it and runs the full destination UI + functional suite — not confirm-dialog-only.
+   * Type a journey/action name (Logout, Delete Account, …).
+   * Built-in match → that recipe; else on-screen action → cancel+confirm flow E2E.
    */
   confirm: {
-    label: "Screen E2E (type name)",
-    aliases: ["confirm", "confirm-dialog", "dialog", "action", "custom-action", "custom", "screen", "area"],
+    label: "Custom flow (type name)",
+    aliases: ["confirm", "confirm-dialog", "dialog", "action", "custom-action", "custom"],
+    needsTarget: true,
+  },
+  /**
+   * Type a screen/tab/section (Logs, More, Edit Profile, …).
+   * Reach it and run full destination UI + functional E2E (max relevant checks).
+   */
+  area: {
+    label: "Custom screen / area (type name)",
+    aliases: ["area", "screen", "custom-screen", "screen-e2e", "area-e2e"],
     needsTarget: true,
   },
 } as const;
 
 export type AuthFlowName = keyof typeof JOURNEY_FLOWS;
 
-/** Auth recipes own their E2E checks; custom screen flow still runs the normal functional suite. */
+/** Typed flows that need a free-text target in the UI / path syntax. */
+export const TARGETED_FLOWS: ReadonlySet<AuthFlowName> = new Set(["confirm", "area"]);
+
+/** Auth recipes own their E2E checks; typed custom/area still run the normal functional suite. */
 export const AUTH_OWNED_FLOWS: ReadonlySet<AuthFlowName> = new Set([
   "logout",
   "login",
@@ -76,13 +88,33 @@ export function journeyNeedsTarget(name: AuthFlowName): boolean {
   return JOURNEY_FLOWS[name].needsTarget;
 }
 
+/** Normalize "Login - logout" / "forgot password" → journey keys. */
+export function normalizeJourneyKey(raw: string) {
+  return raw
+    .toLowerCase()
+    .trim()
+    .replace(/[\s_]+/g, "-")
+    .replace(/-+/g, "-");
+}
+
 export function parseJourneyFlowName(raw: string): AuthFlowName | null {
-  const key = raw.toLowerCase().replace(/[\s_]+/g, "-");
+  const key = normalizeJourneyKey(raw);
   for (const [name, meta] of Object.entries(JOURNEY_FLOWS) as [AuthFlowName, (typeof JOURNEY_FLOWS)[AuthFlowName]][]) {
     const aliases: readonly string[] = meta.aliases;
-    if (name === key || aliases.includes(key)) return name;
+    if (name === key || aliases.includes(key) || normalizeJourneyKey(meta.label) === key) return name;
   }
   return null;
+}
+
+/**
+ * When Custom flow types a known journey (e.g. "Logout"), resolve to that built-in.
+ */
+export function resolveBuiltInFromCustomTarget(
+  raw: string,
+): Exclude<AuthFlowName, "confirm" | "area"> | null {
+  const name = parseJourneyFlowName(raw);
+  if (!name || name === "confirm" || name === "area") return null;
+  return name;
 }
 
 export type PathStep =
@@ -94,7 +126,7 @@ export type PathStep =
   | { kind: "type"; value: string; field: string }
   | { kind: "back" }
   | { kind: "wait"; seconds: number }
-  /** `target` required when name is `confirm` (typed screen / area name for Screen E2E). */
+  /** `target` required for `confirm` (custom flow) and `area` (screen/area E2E). */
   | { kind: "flow"; name: AuthFlowName; target?: string };
 
 const unquote = (s: string) => s.trim().replace(/^["'“”‘’](.*)["'“”‘’]$/, "$1").trim();
@@ -117,27 +149,38 @@ export function parsePath(text: string): { steps: PathStep[]; errors: string[] }
     if (/^(log ?in|sign ?in)$/i.test(line)) steps.push({ kind: "login" });
     else if ((m = line.match(/^flow\s+(.+)$/i))) {
       const rest = m[1].trim();
-      // `flow confirm "Logs"` / `flow screen "Logs"` / `flow custom "Logs"` — Screen E2E target
+      // `flow confirm "Logout"` | `flow area "Logs"` | `flow screen "Logs"`
       const withTarget = rest.match(
-        /^(confirm(?:-dialog)?|dialog|custom(?:-action)?|action|screen|area)\s+(.+)$/i,
+        /^(confirm(?:-dialog)?|dialog|custom-action|custom-screen|action|area|screen(?:-e2e)?|area-e2e|custom)\s+(.+)$/i,
       );
       if (withTarget) {
+        const kindKey = withTarget[1].toLowerCase();
         const target = unquote(withTarget[2]);
+        // `custom-screen` / area / screen* → area; bare `custom` / confirm / action → custom flow
+        const flowName: AuthFlowName = /^(area|screen|custom-screen)/i.test(kindKey) ? "area" : "confirm";
         if (!target) {
-          errors.push(`Screen E2E needs a name: flow confirm "Logs"`);
+          errors.push(
+            flowName === "area"
+              ? `Custom screen/area needs a name: flow area "Logs"`
+              : `Custom flow needs a name: flow confirm "Logout"`,
+          );
         } else {
-          steps.push({ kind: "flow", name: "confirm", target });
+          steps.push({ kind: "flow", name: flowName, target });
         }
       } else {
         const name = parseJourneyFlowName(unquote(rest));
         if (!name) {
           errors.push(
             `Unknown flow "${unquote(rest)}". Standard: ${Object.keys(JOURNEY_FLOWS)
-              .filter((k) => k !== "confirm")
-              .join(", ")}. Screen E2E: flow confirm "Logs". Other journeys: chain go to / tap / type.`,
+              .filter((k) => !TARGETED_FLOWS.has(k as AuthFlowName))
+              .join(", ")}. Typed: flow confirm "Logout" or flow area "Logs".`,
           );
         } else if (journeyNeedsTarget(name)) {
-          errors.push(`flow ${name} needs a screen name: flow confirm "Logs"`);
+          errors.push(
+            name === "area"
+              ? `flow area needs a name: flow area "Logs"`
+              : `flow confirm needs a name: flow confirm "Logout"`,
+          );
         } else {
           steps.push({ kind: "flow", name });
         }
@@ -185,8 +228,15 @@ export const describeStep = (s: PathStep) =>
           ? `Go into "${s.text}"`
           : s.kind === "flow"
             ? s.name === "confirm" && s.target
-              ? `${JOURNEY_FLOWS.confirm.label}: "${s.target}"`
-              : `Flow: ${JOURNEY_FLOWS[s.name].label}`
+              ? (() => {
+                  const builtIn = resolveBuiltInFromCustomTarget(s.target);
+                  return builtIn
+                    ? `Flow: ${JOURNEY_FLOWS[builtIn].label}`
+                    : `Custom flow: "${s.target}"`;
+                })()
+              : s.name === "area" && s.target
+                ? `Custom screen/area: "${s.target}"`
+                : `Flow: ${JOURNEY_FLOWS[s.name].label}`
             : s.kind === "tap"
               ? `Tap "${s.text}"${s.optional ? " if shown" : ""}`
               : s.kind === "type"
@@ -207,7 +257,9 @@ export function formatPathStep(s: PathStep): string {
     case "enter":
       return `go into "${s.text}"`;
     case "flow":
-      return s.name === "confirm" && s.target ? `flow confirm "${s.target}"` : `flow ${s.name}`;
+      return TARGETED_FLOWS.has(s.name) && s.target
+        ? `flow ${s.name === "area" ? "area" : "confirm"} "${s.target}"`
+        : `flow ${s.name}`;
     case "tap":
       return `${s.optional ? "tap?" : "tap"} "${s.text}"`;
     case "type":

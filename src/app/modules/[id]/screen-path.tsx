@@ -7,6 +7,7 @@ import {
   JOURNEY_FLOWS,
   journeyNeedsTarget,
   parsePath,
+  resolveBuiltInFromCustomTarget,
   resolveOpenTarget,
   serializePath,
   storyKeywords,
@@ -67,9 +68,12 @@ function trailLabel(s: PathStep): string {
     case "enter":
       return s.text ? `↳ ${s.text}` : "Go into…";
     case "flow":
-      return s.name === "confirm" && s.target
-        ? `E2E "${s.target}"`
-        : JOURNEY_FLOWS[s.name].label;
+      if (s.name === "confirm" && s.target) {
+        const builtIn = resolveBuiltInFromCustomTarget(s.target);
+        return builtIn ? JOURNEY_FLOWS[builtIn].label : `Flow "${s.target}"`;
+      }
+      if (s.name === "area" && s.target) return `Screen "${s.target}"`;
+      return JOURNEY_FLOWS[s.name].label;
     case "tap":
       return s.text ? (s.optional ? `${s.text}?` : s.text) : "Tap…";
     case "type":
@@ -100,7 +104,11 @@ function builderErrors(steps: PathStep[]): string[] {
     if (s.kind === "enter" && !s.text.trim()) errors.push(`Step ${n}: add the section/area to go into (e.g. Learning Lounge)`);
     if (s.kind === "open" && !s.target.trim()) errors.push(`Step ${n}: add a URL or app deep link`);
     if (s.kind === "flow" && journeyNeedsTarget(s.name) && !(s.target || "").trim()) {
-      errors.push(`Step ${n}: type the screen or area name (e.g. Logs, More, Edit Profile)`);
+      errors.push(
+        s.name === "area"
+          ? `Step ${n}: type a custom screen/area name (e.g. Logs, More, Edit Profile)`
+          : `Step ${n}: type a custom flow/action name (e.g. Logout, Delete Account)`,
+      );
     }
     if (s.kind === "type" && (!s.value.trim() || !s.field.trim())) errors.push(`Step ${n}: add both the value and the field label`);
   });
@@ -229,12 +237,13 @@ export function ScreenPathField({
             current screen if the label is below the fold — you do not write scroll steps.
           </li>
           <li>
-            <span className="text-ink">flow …</span> — generic recipes. Direct first; only if missing, short hub hops
-            (More/Settings/Account). No full-app explore. Deeper nesting: add <code>go to &quot;…&quot;</code> in the path.
+            <span className="text-ink">flow …</span> — E2E testing (not navigate-only). Built-ins,{" "}
+            <span className="text-ink">Custom flow</span> (journey/action), or{" "}
+            <span className="text-ink">Custom screen / area</span> (Logs-style destination UI+functional).
           </li>
           <li>
-            Manual taps check the <em>end</em> screen only. Use a journey flow when Cancel/Confirm (or reset) must be
-            covered.
+            <span className="text-ink">go to</span> / <span className="text-ink">tap</span> = reach or press.{" "}
+            <span className="text-ink">flow</span> = max relevant UI + functional for that journey/area.
           </li>
         </ul>
         <ul className="mt-1 grid gap-1 text-[12.5px]">
@@ -457,15 +466,21 @@ export function ScreenPathField({
                         <input
                           className="field text-sm"
                           value={s.target || ""}
-                          onChange={(e) => setStep(i, { kind: "flow", name: "confirm", target: e.target.value })}
-                          placeholder="Screen or area name, e.g. Logs or Edit Profile"
-                          aria-label="Screen E2E name"
+                          onChange={(e) => setStep(i, { kind: "flow", name: s.name, target: e.target.value })}
+                          placeholder={
+                            s.name === "area"
+                              ? 'Screen/area, e.g. Logs or Edit Profile'
+                              : 'Flow/action, e.g. Logout or Delete Account'
+                          }
+                          aria-label={s.name === "area" ? "Custom screen/area name" : "Custom flow name"}
                         />
                       )}
                       <p className="text-[12.5px] text-muted">
-                        {journeyNeedsTarget(s.name)
-                          ? "Reaches that screen/area, then runs full UI + functional E2E around it (not Cancel/Confirm-only). Nested deeper? Add Go to / Tap before this step."
-                          : "Standard auth recipes (logout/login/forgot). For any other screen choose Screen E2E and type its name — full testing on that destination."}
+                        {s.name === "area"
+                          ? "Reaches that screen/tab/section, then full UI + functional E2E there (more than Go to). Nested? Add Go to / Tap before this."
+                          : journeyNeedsTarget(s.name)
+                            ? "Journey/action E2E: known name → that recipe; otherwise action with Cancel→Confirm (+ UI/functional after). For Logs-style places use Custom screen / area."
+                            : "Built-in recipes, or Custom flow / Custom screen/area — both do max relevant UI + functional."}
                       </p>
                     </div>
                   )}
