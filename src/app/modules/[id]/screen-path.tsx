@@ -4,10 +4,13 @@ import { useEffect, useState } from "react";
 import {
   describeStep,
   hasLoginCredentials,
+  JOURNEY_FLOWS,
+  journeyNeedsTarget,
   parsePath,
   resolveOpenTarget,
   serializePath,
   storyKeywords,
+  type AuthFlowName,
   type PathStep,
 } from "@/lib/flow";
 
@@ -18,12 +21,17 @@ const KINDS: { value: Kind; label: string }[] = [
   { value: "reach", label: "Go to screen" },
   { value: "enter", label: "Go into section" },
   { value: "tap", label: "Tap" },
+  { value: "flow", label: "Journey flow (E2E)" },
   { value: "login", label: "Login" },
   { value: "type", label: "Type" },
   { value: "back", label: "Back" },
   { value: "wait", label: "Wait" },
   { value: "open", label: "Deep link" },
 ];
+
+const FLOW_NAMES: { value: AuthFlowName; label: string }[] = (
+  Object.entries(JOURNEY_FLOWS) as [AuthFlowName, (typeof JOURNEY_FLOWS)[AuthFlowName]][]
+).map(([value, meta]) => ({ value, label: meta.label }));
 
 function blankStep(kind: Kind): PathStep {
   switch (kind) {
@@ -35,6 +43,8 @@ function blankStep(kind: Kind): PathStep {
       return { kind: "reach", text: "" };
     case "enter":
       return { kind: "enter", text: "" };
+    case "flow":
+      return { kind: "flow", name: "logout" };
     case "tap":
       return { kind: "tap", text: "" };
     case "type":
@@ -56,6 +66,8 @@ function trailLabel(s: PathStep): string {
       return s.text ? `→ ${s.text}` : "Go to…";
     case "enter":
       return s.text ? `↳ ${s.text}` : "Go into…";
+    case "flow":
+      return s.name === "confirm" && s.target ? `confirm "${s.target}"` : `flow ${s.name}`;
     case "tap":
       return s.text ? (s.optional ? `${s.text}?` : s.text) : "Tap…";
     case "type":
@@ -85,6 +97,9 @@ function builderErrors(steps: PathStep[]): string[] {
     if (s.kind === "reach" && !s.text.trim()) errors.push(`Step ${n}: add the screen name to go to (e.g. Edit Profile)`);
     if (s.kind === "enter" && !s.text.trim()) errors.push(`Step ${n}: add the section/area to go into (e.g. Learning Lounge)`);
     if (s.kind === "open" && !s.target.trim()) errors.push(`Step ${n}: add a URL or app deep link`);
+    if (s.kind === "flow" && journeyNeedsTarget(s.name) && !(s.target || "").trim()) {
+      errors.push(`Step ${n}: type the on-screen action label (e.g. Delete Account or Save)`);
+    }
     if (s.kind === "type" && (!s.value.trim() || !s.field.trim())) errors.push(`Step ${n}: add both the value and the field label`);
   });
   return errors;
@@ -199,16 +214,25 @@ export function ScreenPathField({
         <div className="label">How path works</div>
         <ul className="grid gap-1 text-[13px] text-muted">
           <li>
-            <span className="text-ink">Recommended:</span> name the screen or section (<code>go to &quot;…&quot;</code>) —
-            agents stop when that label is on screen (no auto open of cards underneath).
+            <span className="text-ink">go to</span> — screens / tabs / hubs (Home, More, Edit Profile).{" "}
+            <code>go to &quot;Login&quot;</code> opens the login wall (short logout if signed in) for UI + functional —
+            not a free explore. Stops when that label/wall is on screen (no auto open of cards).
           </li>
           <li>
-            Need inside a section? Add <code>go into &quot;…&quot;</code> (opens a content card under that heading), or{" "}
-            <code>tap &quot;Exact card&quot;</code> for a specific item.
+            <span className="text-ink">go into</span> — open one content tile under a mid-page section (no card title
+            needed).
           </li>
           <li>
-            Nested hubs? Chain names, e.g. <code>go to &quot;More&quot;</code> →{" "}
-            <code>go to &quot;Edit Profile&quot;</code>. Deep link only if your app team gave you a scheme.
+            <span className="text-ink">tap</span> — exact buttons / rows (Logout, Yes Logout, Save). Scrolls on the
+            current screen if the label is below the fold — you do not write scroll steps.
+          </li>
+          <li>
+            <span className="text-ink">flow …</span> — generic recipes. Direct first; only if missing, short hub hops
+            (More/Settings/Account). No full-app explore. Deeper nesting: add <code>go to &quot;…&quot;</code> in the path.
+          </li>
+          <li>
+            Manual taps check the <em>end</em> screen only. Use a journey flow when Cancel/Confirm (or reset) must be
+            covered.
           </li>
         </ul>
         <ul className="mt-1 grid gap-1 text-[12.5px]">
@@ -408,6 +432,41 @@ export function ScreenPathField({
                       </p>
                     </div>
                   )}
+                  {s.kind === "flow" && (
+                    <div className="grid gap-1">
+                      <select
+                        className="field h-9 py-0 text-sm"
+                        value={s.name}
+                        onChange={(e) => {
+                          const name = e.target.value as AuthFlowName;
+                          const next: PathStep = { kind: "flow", name };
+                          if (journeyNeedsTarget(name)) next.target = s.kind === "flow" ? s.target || "" : "";
+                          setStep(i, next);
+                        }}
+                        aria-label="Journey flow"
+                      >
+                        {FLOW_NAMES.map((f) => (
+                          <option key={f.value} value={f.value}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                      {journeyNeedsTarget(s.name) && (
+                        <input
+                          className="field text-sm"
+                          value={s.target || ""}
+                          onChange={(e) => setStep(i, { kind: "flow", name: "confirm", target: e.target.value })}
+                          placeholder="Type exact on-screen label, e.g. Delete Account or Save"
+                          aria-label="Custom action label"
+                        />
+                      )}
+                      <p className="text-[12.5px] text-muted">
+                        {journeyNeedsTarget(s.name)
+                          ? "Type any label from your app. With a Yes/No sheet → Cancel + Confirm E2E; without a sheet → tap still passes and functional tests the screen."
+                          : "Standard cross-app recipes. For any other control choose Custom action and type its label; multi-step flows = Go to / Tap / Type."}
+                      </p>
+                    </div>
+                  )}
                   {s.kind === "tap" && (
                     <div className="flex flex-wrap items-center gap-2">
                       <input
@@ -557,10 +616,10 @@ export function ScreenPathField({
       )}
 
       <p className="text-xs text-muted">
-        Syntax: <code>go to &quot;…&quot;</code> · <code>go into &quot;…&quot;</code> · <code>tap &quot;…&quot;</code> ·{" "}
-        <code>login</code> · <code>open myapp://…</code> · <code>type &quot;…&quot; into &quot;…&quot;</code> ·{" "}
-        <code>back</code> · <code>wait 2</code>. Clear path only empties the editor — use{" "}
-        <span className="text-ink">Save setup</span> to keep or remove it for good.
+        Syntax: <code>go to &quot;…&quot;</code> · <code>go into &quot;…&quot;</code> · <code>flow …</code> ·{" "}
+        <code>tap &quot;…&quot;</code> · <code>login</code> · <code>open myapp://…</code> ·{" "}
+        <code>type &quot;…&quot; into &quot;…&quot;</code> · <code>back</code> · <code>wait 2</code>. Clear path only
+        empties the editor — use <span className="text-ink">Save setup</span> to keep or remove it for good.
       </p>
     </div>
   );

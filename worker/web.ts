@@ -489,6 +489,8 @@ export async function runWebAgent(
             const el = handle.asElement();
             if (!el) return fail(`no content card under "${s.text}" to go into`);
             await el.click({ timeout: 8000 });
+          } else if (s.kind === "flow") {
+            return fail(`auth flow "${s.name}" is supported on mobile agents (Android/iOS) for now`);
           } else if (s.kind === "tap") {
             const name = new RegExp(s.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
             const target = page
