@@ -88,11 +88,14 @@ function trailLabel(s: PathStep): string {
 
 function readField(name: string) {
   if (typeof document === "undefined") return "";
-  // Saved story values live on the hidden inputs. The visible story boxes stay empty on purpose.
+  // A typed Story box wins. Empty boxes keep the saved value on the hidden field.
+  const draftId = name === "webUrl" ? "webUrl" : `${name}Draft`;
+  const byId = document.getElementById(draftId);
+  const visible = byId && "value" in byId ? String((byId as HTMLInputElement | HTMLTextAreaElement).value) : "";
+  if (visible.trim()) return visible;
   const named = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`);
   if (named) return named.value;
-  const byId = document.getElementById(name);
-  return byId && "value" in byId ? String((byId as HTMLInputElement | HTMLTextAreaElement).value) : "";
+  return visible;
 }
 
 /** Incomplete builder rows — save is also blocked by parsePath on the serialized text. */

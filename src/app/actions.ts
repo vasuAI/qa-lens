@@ -71,7 +71,13 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
     if (webUrl) new URL(webUrl);
     const parsedPath = parsePath(targetPath);
     if (parsedPath.errors.length) return { ok: false, message: parsedPath.errors[0] };
-    const testData = str(fd, "testData");
+    const saved = await db.module.findUnique({
+      where: { id },
+      select: { testData: true, project: { select: { apiCollection: true } } },
+    });
+    if (!saved) return { ok: false, message: "That module no longer exists." };
+    // Story boxes start empty. A blank Test data field means keep the account already saved.
+    const testData = str(fd, "testData") || saved.testData;
     if (pathNeedsTestAccount(parsedPath.steps) && !hasLoginCredentials(testData)) {
       return {
         ok: false,
@@ -79,10 +85,6 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
           "Screen path needs a test account. Add email: and password: under Story, then Save.",
       };
     }
-    const saved = await db.module.findUnique({
-      where: { id },
-      select: { project: { select: { apiCollection: true } } },
-    });
     if (fd.get("apiSelection") === "1" && saved?.project.apiCollection.trim()) {
       try {
         const collection = parseApiCollection(saved.project.apiCollection);
