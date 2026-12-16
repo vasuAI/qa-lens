@@ -16,7 +16,7 @@ import {
   type SectionApi,
 } from "@/lib/api-collection";
 import { parseSpec } from "@/lib/openapi";
-import { hasLoginCredentials, parsePath } from "@/lib/flow";
+import { hasLoginCredentials, parsePath, pathNeedsTestAccount } from "@/lib/flow";
 import { rm } from "node:fs/promises";
 import { apkPath, runDir } from "@/lib/storage";
 import { iosAppDir } from "@/lib/ios";
@@ -72,13 +72,11 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
     const parsedPath = parsePath(targetPath);
     if (parsedPath.errors.length) return { ok: false, message: parsedPath.errors[0] };
     const testData = str(fd, "testData");
-    const needsAccount =
-      parsedPath.steps.some((s) => s.kind === "login") || parsedPath.steps.some((s) => s.kind === "reach");
-    if (needsAccount && !hasLoginCredentials(testData)) {
+    if (pathNeedsTestAccount(parsedPath.steps) && !hasLoginCredentials(testData)) {
       return {
         ok: false,
         message:
-          'Screen path needs a test account (login or go to a screen). Add email: and password: under Story, then Save.',
+          "Screen path needs a test account. Add email: and password: under Story, then Save.",
       };
     }
     const saved = await db.module.findUnique({

@@ -278,6 +278,20 @@ export function hasLoginCredentials(testData: string) {
   return /([\w.+-]+@[\w-]+\.[\w.]+)/.test(testData) && /password\s*[:=]\s*\S+/i.test(testData);
 }
 
+/** Path steps that sign in (or go to a screen that usually sits behind login). */
+export function pathNeedsTestAccount(steps: PathStep[]) {
+  return steps.some((s) => {
+    if (s.kind === "login" || s.kind === "reach") return true;
+    if (s.kind !== "flow") return false;
+    if (s.name === "login" || s.name === "login-logout" || s.name === "forgot-password") return true;
+    if (s.name === "confirm" && s.target) {
+      const builtIn = resolveBuiltInFromCustomTarget(s.target);
+      return builtIn === "login" || builtIn === "login-logout" || builtIn === "forgot-password";
+    }
+    return false;
+  });
+}
+
 /** Resolve an `open` target against the web start URL (relative paths) or return absolute/deep links as-is. */
 export function resolveOpenTarget(target: string, baseUrl: string): string | null {
   const t = target.trim();
