@@ -12,6 +12,7 @@ import { chromium } from "playwright";
 import sharp from "sharp";
 import type { Prisma, Severity } from "@prisma/client";
 import { db } from "../src/lib/db";
+import { figmaCompareIncompleteLine, figmaCompareIncompleteTitle } from "../src/lib/figma-compare";
 import { fetchFrameImages, frameLink, type FigmaFrame, type FigmaText } from "../src/lib/figma";
 import { isFigmaStubUrl, renderFrameHtml } from "../src/lib/figma-stub";
 import { runDir, runFileUrl } from "../src/lib/storage";
@@ -40,16 +41,30 @@ type Found = {
   appRect?: Rect;
 };
 
-export async function runWebDesignCompare(runId: string, moduleId: string, nextIssueCode: () => Promise<(n: number) => string>) {
-  const log: string[] = [];
+export async function runWebDesignCompare(
+  runId: string,
+  moduleId: string,
+  nextIssueCode: () => Promise<(n: number) => string>,
+  opts: { attach?: boolean } = {},
+) {
+  const attach = !!opts.attach;
+  const existing = attach ? await db.run.findUnique({ where: { id: runId } }) : null;
+  const log: string[] = existing?.log ? existing.log.split("\n").filter(Boolean) : [];
   const steps: { n: number; file: string; action: string; screen: string }[] = [];
   const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
     log.push(`${new Date().toISOString().slice(11, 19)}  ${line}`);
-    await db.run.update({ where: { id: runId }, data: { ...data, log: log.join("\n"), steps } });
+    await db.run.update({
+      where: { id: runId },
+      data: attach ? { ...data, log: log.join("\n") } : { ...data, log: log.join("\n"), steps },
+    });
   };
 
   try {
-    await note("Started", { status: "RUNNING", startedAt: new Date() });
+    await note(attach ? "Figma compare started" : "Started", {
+      status: "RUNNING",
+      ...(attach ? {} : { startedAt: new Date() }),
+    });
+    if (attach) await db.issue.deleteMany({ where: { runId, surface: "Web design", status: "OPEN" } });
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
     if (!mod.figmaUrl) throw new Error("Add the Figma link in Setup first.");
 
@@ -71,7 +86,9 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
       pairs = await buildStubPairs(frames, dir, note);
       appShotRunId = runId;
     } else {
-      const webRun = await db.run.findFirst({ where: { moduleId, agent: "Web", status: "DONE" }, orderBy: { createdAt: "desc" } });
+      const webRun = attach
+        ? existing
+        : await db.run.findFirst({ where: { moduleId, agent: "Web", status: "DONE" }, orderBy: { createdAt: "desc" } });
       const webSteps = ((webRun?.steps ?? []) as WebStep[]).filter((s) => (s.status ?? 200) < 400);
       if (!webRun || !webSteps.length) {
         throw new Error(
@@ -80,7 +97,11 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
       }
       const srcDir = runDir(webRun.id);
       appShotRunId = webRun.id;
-      await note(`Using ${webSteps.length} pages from the web run of ${webRun.createdAt.toLocaleString("en-IN")}`);
+      await note(
+        attach
+          ? `Comparing ${webSteps.length} pages from this run with Figma`
+          : `Using ${webSteps.length} pages from the web run of ${webRun.createdAt.toLocaleString("en-IN")}`,
+      );
 
       const best = new Map<string, Pair>();
       const unmatched: string[] = [];
@@ -106,7 +127,7 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
       if (!pairs.length) throw new Error("None of the pages matched a Figma frame. Check that the link points at this web app's designs.");
     }
 
-    await db.run.update({ where: { id: runId }, data: { total: pairs.length } });
+    if (!attach) await db.run.update({ where: { id: runId }, data: { total: pairs.length } });
     const found: Found[] = [];
 
     for (const [i, p] of pairs.entries()) {
@@ -295,7 +316,10 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
           .toFile(path.join(dir, `pair-${tag}.png`));
       }
       steps.push({ n: i + 1, file: `pair-${tag}.png`, action: `${p.step.screen} ↔ ${p.frame.name}`, screen: p.step.screen });
-      await note(`Compared "${p.step.screen}" with "${p.frame.name}": ${anchors.length} elements matched, ${found.length - before} difference(s)`, { completed: i + 1 });
+      await note(
+        `Compared "${p.step.screen}" with "${p.frame.name}": ${anchors.length} elements matched, ${found.length - before} difference(s)`,
+        attach ? {} : { completed: i + 1 },
+      );
     }
 
     const replaced = await db.issue.deleteMany({ where: { moduleId, surface: "Web design", status: "OPEN", runId: { not: runId } } });
@@ -331,10 +355,54 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
         },
       });
     }
-    await note(`Done: ${pairs.length} pages compared, ${found.length} issues`, { status: "DONE", finishedAt: new Date() });
+    await note(`Figma compare done: ${pairs.length} pages compared, ${found.length} issues`, {
+      status: "DONE",
+      finishedAt: new Date(),
+    });
   } catch (err) {
     console.error("[run-web-design]", err);
-    await note(`Failed: ${(err as Error).message}`, { status: "FAILED", error: (err as Error).message, finishedAt: new Date() });
+    const msg = (err as Error).message;
+    if (attach) {
+      await note(figmaCompareIncompleteLine(msg), { status: "DONE", finishedAt: new Date() });
+      try {
+        const title = figmaCompareIncompleteTitle(msg);
+        const existingIssue = await db.issue.findFirst({
+          where: { runId, surface: "Web design", actual: msg, status: { not: "FALSE_POSITIVE" }, title: { startsWith: "Figma compare" } },
+        });
+        if (existingIssue) {
+          await db.issue.update({
+            where: { id: existingIssue.id },
+            data: {
+              title,
+              reasoning: "The web run finished, but Figma compare could not finish. The web run itself stays Done.",
+            },
+          });
+        } else {
+          const code = await nextIssueCode();
+          await db.issue.create({
+            data: {
+              moduleId,
+              runId,
+              code: code(1),
+              title,
+              severity: "MAJOR",
+              category: "UI",
+              surface: "Web design",
+              expected: "Web pages pair with Figma frames so design differences can be reported",
+              actual: msg,
+              steps: ["Open this run", "Check Setup → Figma link and the web URL / stub setting"],
+              evidence: { type: "design", figma: null, app: null, diff: null, frame: null, figmaLink: null, rows: [] },
+              confidence: 90,
+              reasoning: "The web run finished, but Figma compare could not finish. The web run itself stays Done.",
+            },
+          });
+        }
+      } catch (issueErr) {
+        console.error("[run-web-design] could not save compare issue", issueErr);
+      }
+    } else {
+      await note(`Failed: ${msg}`, { status: "FAILED", error: msg, finishedAt: new Date() });
+    }
   }
 }
 

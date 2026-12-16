@@ -367,8 +367,14 @@ export async function startDesignCompare(fd: FormData) {
   await requireUser("QA");
   const moduleId = str(fd, "moduleId");
   const source = str(fd, "source") === "iOS" ? "iOS" : "Mobile";
-  const run = await db.run.create({ data: { moduleId, agent: source === "iOS" ? "iOS design" : "Design" } });
-  await enqueue(QUEUES.runDesignCompare, { runId: run.id, moduleId, source });
+  const last = await db.run.findFirst({
+    where: { moduleId, agent: source, status: "DONE" },
+    orderBy: { createdAt: "desc" },
+    select: { id: true },
+  });
+  if (!last) redirect(`/modules/${moduleId}?tab=run`);
+  await db.run.update({ where: { id: last.id }, data: { status: "RUNNING", finishedAt: null, error: null } });
+  await enqueue(QUEUES.runDesignCompare, { runId: last.id, moduleId, source, attach: true });
   redirect(`/modules/${moduleId}?tab=run`);
 }
 
@@ -383,8 +389,19 @@ export async function startWebRun(fd: FormData) {
 export async function startWebDesignCompare(fd: FormData) {
   await requireUser("QA");
   const moduleId = str(fd, "moduleId");
-  const run = await db.run.create({ data: { moduleId, agent: "Web design" } });
-  await enqueue(QUEUES.runWebDesign, { runId: run.id, moduleId });
+  const last = await db.run.findFirst({
+    where: { moduleId, agent: "Web", status: "DONE" },
+    orderBy: { createdAt: "desc" },
+    select: { id: true },
+  });
+  if (last) {
+    await db.run.update({ where: { id: last.id }, data: { status: "RUNNING", finishedAt: null, error: null } });
+    await enqueue(QUEUES.runWebDesign, { runId: last.id, moduleId });
+  } else {
+    // Stub / no web run yet — keep a dedicated design run that builds throwaway pages.
+    const run = await db.run.create({ data: { moduleId, agent: "Web design" } });
+    await enqueue(QUEUES.runWebDesign, { runId: run.id, moduleId });
+  }
   redirect(`/modules/${moduleId}?tab=run`);
 }
 

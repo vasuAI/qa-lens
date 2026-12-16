@@ -22,7 +22,7 @@ export type RunMobileAgentJob = {
   /** When true, run form validation / login / password checks after explore or path. Default on in the UI. */
   runFunctionalTests?: boolean;
 };
-export type RunDesignCompareJob = { runId: string; moduleId: string; source?: "Mobile" | "iOS" };
+export type RunDesignCompareJob = { runId: string; moduleId: string; source?: "Mobile" | "iOS"; attach?: boolean };
 export type RunWebAgentJob = { runId: string; moduleId: string; useTestAccount?: boolean; compareFigma?: boolean };
 
 const globalForBoss = globalThis as unknown as { boss?: Promise<PgBoss> };

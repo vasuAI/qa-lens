@@ -516,7 +516,10 @@ function RunPanel({
                       ? "Paused"
                       : "Running";
           const steps = r.steps as { file: string }[];
-          const last = r.log.trim().split("\n").at(-1)?.replace(/^\S+\s+/, "") ?? "";
+          const last = (r.log.trim().split("\n").at(-1)?.replace(/^\S+\s+/, "") ?? "").replace(
+            /^Figma compare skipped:/,
+            "Figma compare could not finish:",
+          );
           const live = r.status === "RUNNING" || r.status === "QUEUED" || r.status === "PAUSED";
           return (
             <div

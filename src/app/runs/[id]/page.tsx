@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import type { Severity } from "@prisma/client";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
+import { compareCouldNotFinish, figmaCompareShortReason, hasAttachedFigmaCompare, latestFigmaCompareLog } from "@/lib/figma-compare";
 import { runFileUrl } from "@/lib/storage";
 import { REVIEW_THRESHOLD } from "@/lib/ui";
 import { AutoRefresh } from "@/app/modules/[id]/client";
@@ -32,11 +33,17 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
   if (!run) notFound();
   const mod = run.module;
   const compareAgent = COMPARE_OF[run.agent];
-  const [issues, compare] = await Promise.all([
-    db.issue.findMany({ where: { runId: run.id }, select: { severity: true, category: true, confidence: true } }),
-    compareAgent ? latestCompare(mod.id, run.agent, compareAgent, run.createdAt) : Promise.resolve(null),
+  const attachedCompare = hasAttachedFigmaCompare(run.log);
+  const [issues, legacyCompare] = await Promise.all([
+    db.issue.findMany({ where: { runId: run.id }, select: { severity: true, category: true, confidence: true, surface: true } }),
+    !attachedCompare && compareAgent ? latestCompare(mod.id, run.agent, compareAgent, run.createdAt) : Promise.resolve(null),
   ]);
-  const compareIssues = compare ? await db.issue.findMany({ where: { runId: compare.id }, select: { severity: true, confidence: true } }) : [];
+  const compare = attachedCompare ? run : legacyCompare;
+  const compareIssues = attachedCompare
+    ? issues.filter((i) => i.surface === "Design" || i.surface === "iOS design" || i.surface === "Web design")
+    : compare
+      ? await db.issue.findMany({ where: { runId: compare.id }, select: { severity: true, confidence: true } })
+      : [];
 
   const steps = (run.steps as Step[]) ?? [];
   const results = (run.results as FnResult[]) ?? [];
@@ -66,7 +73,17 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
   }
   for (const l of lines) {
     const text = l.replace(/^\S+\s+/, "");
-    if (/^(Stuck on|Path step|Path:|Screen kept changing|AI (review|compare) skipped)|could not reach|skipped; could not/i.test(text)) warnings.push(text);
+    if (/^(Stuck on|Path step|Path:|Screen kept changing|AI (review|compare) skipped|Figma compare (?:could not finish|skipped):)|could not reach|skipped; could not/i.test(text))
+      warnings.push(text);
+  }
+  const figmaIncomplete = compareCouldNotFinish(compare);
+  const compareLog = latestFigmaCompareLog(compare?.log ?? run.log);
+  const unmatchedFigma = [...compareLog.matchAll(/No matching Figma frame for: (.+)$/gm)].at(-1)?.[1];
+  if (figmaIncomplete) {
+    for (let i = warnings.length - 1; i >= 0; i--) {
+      if (warnings[i].startsWith("Figma compare skipped:") || warnings[i].startsWith("Figma compare could not finish:")) warnings.splice(i, 1);
+    }
+    warnings.unshift(`Figma compare could not finish: ${figmaIncomplete}`);
   }
 
   // ----- screens visited: the first frame of each screen, plus crashes -----
@@ -92,13 +109,13 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
   }
 
   // ----- Figma pairs, from the compare run's log -----
-  const pairs = (compare?.log ?? "")
+  const pairs = compareLog
     .split("\n")
     .map((l) => l.match(/(?:App|Page) "([^"]+)".*?↔ Figma "([^"]+)" · (\d+)% match/))
     .filter((m): m is RegExpMatchArray => !!m)
     .map((m) => {
-      const done = compare!.log.match(new RegExp(`Compared "${m[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" with "[^"]+": (\\d+) text, (\\d+) UI`));
-      const n = done ? Number(done[1]) + Number(done[2]) : compare!.log.match(new RegExp(`"${m[1]}" with "[^"]+": \\d+ elements matched, (\\d+)`))?.[1];
+      const done = compareLog.match(new RegExp(`Compared "${m[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" with "[^"]+": (\\d+) text, (\\d+) UI`));
+      const n = done ? Number(done[1]) + Number(done[2]) : compareLog.match(new RegExp(`"${m[1]}" with "[^"]+": \\d+ elements matched, (\\d+)`))?.[1];
       return { app: m[1], figma: m[2], match: Number(m[3]), diffs: Number(n ?? 0) };
     });
 
@@ -220,12 +237,36 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
         {isExplore && (
           <Phase
             title="Figma compare"
-            badge={compare ? (compare.status === "DONE" ? [`${compareIssues.length} differences`, compareIssues.length ? "b-major" : "b-ok"] : [compare.status.toLowerCase(), "b-accent"]) : ["Not run", "b-neutral"]}
+            badge={
+              compare
+                ? figmaIncomplete
+                  ? ["Could not compare", "b-major"]
+                  : compare.status === "DONE" || (attachedCompare && compare.status !== "RUNNING" && compare.status !== "QUEUED")
+                    ? [`${compareIssues.length} differences`, compareIssues.length ? "b-major" : "b-ok"]
+                    : [compare.status.toLowerCase(), "b-accent"]
+                : ["Not run", "b-neutral"]
+            }
             big={compare ? `${pairs.length} screens` : "—"}
-            small={compare ? "matched to frames" : mod.figmaUrl ? "turned off for this run" : "no Figma link"}
-            pct={compare ? 100 : 0}
+            small={
+              compare
+                ? figmaIncomplete
+                  ? "matched"
+                  : "matched to frames"
+                : mod.figmaUrl
+                  ? "turned off for this run"
+                  : "no Figma link"
+            }
+            pct={compare && !figmaIncomplete ? 100 : 0}
             color="var(--major)"
-            foot={compare ? sevCount(compareIssues).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(" · ") || "No differences" : ""}
+            foot={
+              compare
+                ? figmaIncomplete
+                  ? figmaCompareShortReason(figmaIncomplete)
+                  : sevCount(compareIssues).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(" · ") ||
+                    "No differences"
+                : ""
+            }
+            footTitle={figmaIncomplete}
             time={compare?.finishedAt && compare.startedAt ? dur((compare.finishedAt.getTime() - compare.startedAt.getTime()) / 1000) : ""}
           />
         )}
@@ -379,14 +420,37 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
             </section>
           )}
 
+          {/* ----- Figma compare could not finish ----- */}
+          {figmaIncomplete && (
+            <section className="card overflow-hidden">
+              <div className="flex items-center justify-between border-b border-line px-4 py-3">
+                <h2 className="text-sm font-semibold">Figma compare</h2>
+                <span className="badge b-major">Could not compare</span>
+              </div>
+              <div className="grid gap-2 px-4 py-3 text-[13.5px]">
+                <p>{figmaIncomplete}</p>
+                {unmatchedFigma && <p className="text-muted">No matching Figma frame for: {unmatchedFigma}</p>}
+                <Link href={`/modules/${mod.id}?tab=issues`} className="text-xs text-muted hover:text-ink">
+                  Open the issue ›
+                </Link>
+              </div>
+            </section>
+          )}
+
           {/* ----- Figma pairs ----- */}
           {pairs.length > 0 && (
             <section className="card overflow-hidden">
               <div className="flex items-center justify-between border-b border-line px-4 py-3">
                 <h2 className="text-sm font-semibold">Figma compare</h2>
-                <Link href={`/runs/${compare!.id}?m=${mod.id}`} className="text-xs text-muted hover:text-ink">
-                  match · differences ›
-                </Link>
+                {compare && compare.id !== run.id ? (
+                  <Link href={`/runs/${compare.id}?m=${mod.id}`} className="text-xs text-muted hover:text-ink">
+                    match · differences ›
+                  </Link>
+                ) : (
+                  <Link href={`/modules/${mod.id}?tab=issues`} className="text-xs text-muted hover:text-ink">
+                    differences ›
+                  </Link>
+                )}
               </div>
               {pairs.map((p) => (
                 <div key={p.app} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-line px-4 py-2.5 text-[13px] last:border-b-0">
@@ -429,11 +493,11 @@ async function latestCompare(moduleId: string, agent: string, compareAgent: stri
   });
 }
 
-function Phase(p: { title: string; badge: [string, string]; big: string; small: string; pct: number; color: string; foot: string; time: string; live?: boolean }) {
+function Phase(p: { title: string; badge: [string, string]; big: string; small: string; pct: number; color: string; foot: string; time: string; live?: boolean; footTitle?: string }) {
   return (
     <div className="card grid min-w-0 content-start gap-2.5 overflow-hidden p-4">
-      <div className="flex min-w-0 items-center justify-between gap-2">
-        <span className="truncate text-[13.5px] font-semibold">{p.title}</span>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <span className="text-[13.5px] font-semibold">{p.title}</span>
         <span className={`badge shrink-0 ${p.badge[1]}`}>{p.badge[0]}</span>
       </div>
       <div className="min-w-0 text-[22px] font-semibold tracking-tight">
@@ -444,7 +508,9 @@ function Phase(p: { title: string; badge: [string, string]; big: string; small: 
         <i style={{ width: `${Math.round(p.pct)}%`, background: p.color }} />
       </div>
       <div className="flex min-w-0 justify-between gap-2 text-xs text-muted">
-        <span className="min-w-0 truncate">{p.foot}</span>
+        <span className="min-w-0 truncate" title={p.footTitle || p.foot}>
+          {p.foot}
+        </span>
         <span className="shrink-0 font-mono">{p.time}</span>
       </div>
     </div>
