@@ -4,6 +4,7 @@ import sharp from "sharp";
 import pixelmatch from "pixelmatch";
 import type { Prisma, Severity } from "@prisma/client";
 import { db } from "../src/lib/db";
+import { figmaCompareIncompleteLine, figmaCompareIncompleteTitle } from "../src/lib/figma-compare";
 import { cachedFrames } from "../src/lib/figma-cache";
 import { fetchFrameImages, frameLink, type FigmaFrame, type FigmaText } from "../src/lib/figma";
 import { runDir, runFileUrl } from "../src/lib/storage";
@@ -45,29 +46,45 @@ export async function runDesignCompare(
   moduleId: string,
   nextIssueCode: () => Promise<(n: number) => string>,
   source: "Mobile" | "iOS" = "Mobile",
+  opts: { attach?: boolean } = {},
 ) {
+  const attach = !!opts.attach;
   const surface = source === "iOS" ? "iOS design" : "Design";
-  const log: string[] = [];
+  const existing = attach ? await db.run.findUnique({ where: { id: runId } }) : null;
+  const log: string[] = existing?.log ? existing.log.split("\n").filter(Boolean) : [];
   const steps: { n: number; file: string; action: string; screen: string }[] = [];
   const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
     log.push(`${new Date().toISOString().slice(11, 19)}  ${line}`);
-    await db.run.update({ where: { id: runId }, data: { ...data, log: log.join("\n"), steps } });
+    await db.run.update({
+      where: { id: runId },
+      data: attach ? { ...data, log: log.join("\n") } : { ...data, log: log.join("\n"), steps },
+    });
   };
 
   try {
-    await note(`Started (AI mode: ${aiMode()})`, { status: "RUNNING", startedAt: new Date() });
+    await note(attach ? "Figma compare started" : `Started (AI mode: ${aiMode()})`, {
+      status: "RUNNING",
+      ...(attach ? {} : { startedAt: new Date() }),
+    });
+    if (attach) await db.issue.deleteMany({ where: { runId, surface, status: "OPEN" } });
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
     if (!mod.figmaUrl) throw new Error("Add the Figma link in Setup first.");
 
-    const mobileRun = await db.run.findFirst({
-      where: { moduleId, agent: source, status: "DONE" },
-      orderBy: { createdAt: "desc" },
-    });
+    const mobileRun = attach
+      ? existing
+      : await db.run.findFirst({
+          where: { moduleId, agent: source, status: "DONE" },
+          orderBy: { createdAt: "desc" },
+        });
     const appSteps = ((mobileRun?.steps ?? []) as Step[]).filter((s) => s.texts?.length);
     if (!mobileRun || !appSteps.length) {
       throw new Error(`Run the ${source === "iOS" ? "iOS" : "Android"} agent first, so there are app screens to compare with the design.`);
     }
-    await note(`Using ${appSteps.length} screenshots from the mobile run of ${mobileRun.createdAt.toLocaleString("en-IN")}`);
+    await note(
+      attach
+        ? `Comparing ${appSteps.length} screenshots from this run with Figma`
+        : `Using ${appSteps.length} screenshots from the mobile run of ${mobileRun.createdAt.toLocaleString("en-IN")}`,
+    );
     if (appSteps.length <= 1) {
       await note(
         "Only one app screen was captured — the mobile/iOS run likely stopped early (often missing Test data for login, or a Screen path failure). Fix Setup and re-run the iOS/Android agent first for a fuller compare.",
@@ -118,7 +135,7 @@ export async function runDesignCompare(
     for (const p of pairs) await note(`App "${p.step.screen}" (step ${p.step.n}) ↔ Figma "${p.frame.name}" · ${Math.round(p.score * 100)}% match`);
     if (unmatched.length) await note(`No matching Figma frame for: ${unmatched.join(", ")}`);
     if (!pairs.length) throw new Error("None of the app screens matched a Figma frame. Check that the link points at this app's designs.");
-    await db.run.update({ where: { id: runId }, data: { total: pairs.length } });
+    if (!attach) await db.run.update({ where: { id: runId }, data: { total: pairs.length } });
 
     // ----- render the matched frames at the phone's pixel width -----
     const appWidth = pairs[0].step.width || 1080;
@@ -299,9 +316,10 @@ export async function runDesignCompare(
         action: `${p.step.screen} ↔ ${p.frame.name}${p.mismatch !== undefined ? ` · ${p.mismatch}% px diff` : ""}`,
         screen: p.step.screen,
       });
-      await note(`Compared "${p.step.screen}" with "${p.frame.name}": ${copy.length} text, ${uiCount} UI difference(s)`, {
-        completed: i + 1,
-      });
+      await note(
+        `Compared "${p.step.screen}" with "${p.frame.name}": ${copy.length} text, ${uiCount} UI difference(s)`,
+        attach ? {} : { completed: i + 1 },
+      );
     }
 
     // ----- save issues -----
@@ -338,10 +356,55 @@ export async function runDesignCompare(
         },
       });
     }
-    await note(`Done: ${pairs.length} screens compared, ${found.length} issues`, { status: "DONE", finishedAt: new Date() });
+    await note(`Figma compare done: ${pairs.length} screens compared, ${found.length} issues`, {
+      status: "DONE",
+      finishedAt: new Date(),
+    });
   } catch (err) {
     console.error("[run-design-compare]", err);
-    await note(`Failed: ${(err as Error).message}`, { status: "FAILED", error: (err as Error).message, finishedAt: new Date() });
+    const msg = (err as Error).message;
+    if (attach) {
+      // Keep the agent run Done — design mismatch is not an app-run failure.
+      await note(figmaCompareIncompleteLine(msg), { status: "DONE", finishedAt: new Date() });
+      try {
+        const title = figmaCompareIncompleteTitle(msg);
+        const existingIssue = await db.issue.findFirst({
+          where: { runId, surface, actual: msg, status: { not: "FALSE_POSITIVE" }, title: { startsWith: "Figma compare" } },
+        });
+        if (existingIssue) {
+          await db.issue.update({
+            where: { id: existingIssue.id },
+            data: {
+              title,
+              reasoning: "The agent run finished, but Figma compare could not finish. The app run itself stays Done.",
+            },
+          });
+        } else {
+          const code = await nextIssueCode();
+          await db.issue.create({
+            data: {
+              moduleId,
+              runId,
+              code: code(1),
+              title,
+              severity: "MAJOR",
+              category: "UI",
+              surface,
+              expected: "App screens pair with Figma frames so design differences can be reported",
+              actual: msg,
+              steps: ["Open this run", "Check Setup → Figma link and that captured screens belong to this design"],
+              evidence: { type: "design", figma: null, app: null, diff: null, frame: null, figmaLink: null, rows: [] },
+              confidence: 90,
+              reasoning: "The agent run finished, but Figma compare could not finish. The app run itself stays Done.",
+            },
+          });
+        }
+      } catch (issueErr) {
+        console.error("[run-design-compare] could not save compare issue", issueErr);
+      }
+    } else {
+      await note(`Failed: ${msg}`, { status: "FAILED", error: msg, finishedAt: new Date() });
+    }
   }
 }
 

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   describeStep,
   hasLoginCredentials,
+  pathNeedsTestAccount,
   JOURNEY_FLOWS,
   journeyNeedsTarget,
   parsePath,
@@ -87,11 +88,14 @@ function trailLabel(s: PathStep): string {
 
 function readField(name: string) {
   if (typeof document === "undefined") return "";
-  // Saved story values live on the hidden inputs. The visible story boxes stay empty on purpose.
+  // A typed Story box wins. Empty boxes keep the saved value on the hidden field.
+  const draftId = name === "webUrl" ? "webUrl" : `${name}Draft`;
+  const byId = document.getElementById(draftId);
+  const visible = byId && "value" in byId ? String((byId as HTMLInputElement | HTMLTextAreaElement).value) : "";
+  if (visible.trim()) return visible;
   const named = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`);
   if (named) return named.value;
-  const byId = document.getElementById(name);
-  return byId && "value" in byId ? String((byId as HTMLInputElement | HTMLTextAreaElement).value) : "";
+  return visible;
 }
 
 /** Incomplete builder rows — save is also blocked by parsePath on the serialized text. */
@@ -171,7 +175,7 @@ export function ScreenPathField({
   const keywords = storyKeywords(story, criteria);
   const empty = live.steps.length === 0 && allErrors.length === 0 && !serialized.trim();
   const jumps = live.steps.some((s) => s.kind === "open");
-  const needsLogin = live.steps.some((s) => s.kind === "login");
+  const needsAccount = pathNeedsTestAccount(live.steps);
   const loginReady = hasLoginCredentials(testData);
 
   const setStep = (i: number, next: PathStep) => setSteps((all) => all.map((s, j) => (j === i ? next : s)));
@@ -201,58 +205,43 @@ export function ScreenPathField({
     setRawMode(true);
   };
 
-  const checklist = [
-    {
-      ok: hasMobile || hasWeb,
-      label: hasMobile ? "App build uploaded" : hasWeb ? "Web start URL set" : "Upload a build or set a web URL in App & design",
-    },
-    {
-      ok: !empty || !!story.trim() || !!criteria.trim(),
-      label: empty ? "Add a story, or add a path below" : "Path set — agents will follow only these steps",
-    },
-    {
-      ok: !needsLogin || loginReady,
-      label: needsLogin ? "Test data has email: and password: (required for login)" : "Test account ready when you add a login step",
-    },
-  ];
-
   return (
     <div className="grid gap-3">
       <textarea name="targetPath" value={serialized} readOnly className="sr-only" tabIndex={-1} aria-hidden />
 
-      <div className="grid gap-2 rounded-md border border-line bg-surface-2 p-3">
-        <div className="label">How path works</div>
-        <ul className="grid gap-1 text-[13px] text-muted">
-          <li>
-            <span className="text-ink">go to</span> — screens / tabs / hubs (Home, More, Edit Profile).{" "}
-            <code>go to &quot;Login&quot;</code> opens the login wall (short logout if signed in) for UI + functional —
-            not a free explore. Stops when that label/wall is on screen (no auto open of cards).
-          </li>
-          <li>
-            <span className="text-ink">go into</span> — open one content tile under a mid-page section (no card title
-            needed).
-          </li>
-          <li>
-            <span className="text-ink">tap</span> — exact buttons / rows (Logout, Yes Logout, Save). Scrolls on the
-            current screen if the label is below the fold — you do not write scroll steps.
-          </li>
-          <li>
-            <span className="text-ink">flow …</span> — E2E testing (not navigate-only). Built-ins,{" "}
-            <span className="text-ink">Custom flow</span> (journey/action), or{" "}
-            <span className="text-ink">Custom screen / area</span> (Logs-style destination UI+functional).
-          </li>
-          <li>
-            <span className="text-ink">go to</span> / <span className="text-ink">tap</span> = reach or press.{" "}
-            <span className="text-ink">flow</span> = max relevant UI + functional for that journey/area.
-          </li>
-        </ul>
-        <ul className="mt-1 grid gap-1 text-[12.5px]">
-          {checklist.map((c) => (
-            <li key={c.label} className={c.ok ? "text-ok" : "text-major"}>
-              {c.ok ? "✓" : "○"} {c.label}
+      <div className="rounded-md border border-line bg-surface-2 p-3">
+        <details>
+          <summary className="label flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
+            <span className="chev inline-block text-muted" aria-hidden>
+              ▸
+            </span>
+            How path works
+          </summary>
+          <ul className="mt-2 grid gap-1 text-[13px] text-muted">
+            <li>
+              <span className="text-ink">go to</span> — screens / tabs / hubs (Home, More, Edit Profile).{" "}
+              <code>go to &quot;Login&quot;</code> opens the login wall (short logout if signed in) for UI + functional —
+              not a free explore. Stops when that label/wall is on screen (no auto open of cards).
             </li>
-          ))}
-        </ul>
+            <li>
+              <span className="text-ink">go into</span> — open one content tile under a mid-page section (no card title
+              needed).
+            </li>
+            <li>
+              <span className="text-ink">tap</span> — exact buttons / rows (Logout, Yes Logout, Save). Scrolls on the
+              current screen if the label is below the fold — you do not write scroll steps.
+            </li>
+            <li>
+              <span className="text-ink">flow …</span> — E2E testing (not navigate-only). Built-ins,{" "}
+              <span className="text-ink">Custom flow</span> (journey/action), or{" "}
+              <span className="text-ink">Custom screen / area</span> (Logs-style destination UI+functional).
+            </li>
+            <li>
+              <span className="text-ink">go to</span> / <span className="text-ink">tap</span> = reach or press.{" "}
+              <span className="text-ink">flow</span> = max relevant UI + functional for that journey/area.
+            </li>
+          </ul>
+        </details>
       </div>
 
       {empty ? (
@@ -625,10 +614,10 @@ export function ScreenPathField({
         </ul>
       )}
 
-      {needsLogin && !loginReady && (
+      {needsAccount && !loginReady && (
         <p className="rounded-md border border-major/40 bg-surface-2 px-3 py-2 text-[13px] text-major" role="status">
-          Path includes <code>login</code>, but Story &amp; test data has no <code>email:</code> / <code>password:</code>{" "}
-          lines. Add the test account, then Save — otherwise the run stops on that step.
+          This path needs a test account, but Story &amp; test data has no <code>email:</code> / <code>password:</code>{" "}
+          lines. Add them, then Save.
         </p>
       )}
 

@@ -317,8 +317,7 @@ async function main() {
         runFunctionalTests: data.runFunctionalTests !== false,
       });
       if (await shouldCompare(data)) {
-        const run = await db.run.create({ data: { moduleId: data.moduleId, agent: "Design" } });
-        await runDesignCompare(run.id, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), "Mobile");
+        await runDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), "Mobile", { attach: true });
       }
     }
   });
@@ -332,25 +331,32 @@ async function main() {
         platform: "ios",
       });
       if (await shouldCompare(data)) {
-        const run = await db.run.create({ data: { moduleId: data.moduleId, agent: "iOS design" } });
-        await runDesignCompare(run.id, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), "iOS");
+        await runDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), "iOS", { attach: true });
       }
     }
   });
   await boss.work<RunDesignCompareJob>(QUEUES.runDesignCompare, { batchSize: 1 }, async (jobs) => {
-    for (const { data } of jobs) await runDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), data.source ?? "Mobile");
+    for (const { data } of jobs) {
+      await runDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), data.source ?? "Mobile", {
+        attach: data.attach !== false,
+      });
+    }
   });
   await boss.work<RunWebAgentJob>(QUEUES.runWebAgent, { batchSize: 1 }, async (jobs) => {
     for (const { data } of jobs) {
       await runWebAgent(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), { useTestAccount: data.useTestAccount ?? true });
       if (await shouldCompare(data)) {
-        const run = await db.run.create({ data: { moduleId: data.moduleId, agent: "Web design" } });
-        await runWebDesignCompare(run.id, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"));
+        await runWebDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), { attach: true });
       }
     }
   });
   await boss.work<RunDesignCompareJob>(QUEUES.runWebDesign, { batchSize: 1 }, async (jobs) => {
-    for (const { data } of jobs) await runWebDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"));
+    for (const { data } of jobs) {
+      const web = await db.run.findUnique({ where: { id: data.runId }, select: { agent: true } });
+      await runWebDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), {
+        attach: web?.agent === "Web",
+      });
+    }
   });
   console.log(`[worker] ready (AI mode: ${aiMode()})`);
   const shutdown = async () => {

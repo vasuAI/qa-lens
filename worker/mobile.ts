@@ -21,6 +21,7 @@ import {
   hasLoginCredentials,
   keywordHits,
   parsePath,
+  pathNeedsTestAccount,
   PASSWORD_HINT,
   resolveBuiltInFromCustomTarget,
   storyKeywords,
@@ -94,7 +95,7 @@ export async function runMobileAgent(
 
     // Fail fast: login / go-to screens behind auth need Test data or the run stops on Welcome.
     const pathCheck = parsePath(mod.targetPath);
-    const pathNeedsAccount = pathCheck.steps.some((s) => s.kind === "login" || s.kind === "reach");
+    const pathNeedsAccount = pathNeedsTestAccount(pathCheck.steps);
     if (opts.useTestAccount && pathNeedsAccount && !hasLoginCredentials(mod.testData)) {
       throw new Error(
         "Screen path needs a test account. Open Setup → Story, add email: and password: lines, Save, then re-run.",

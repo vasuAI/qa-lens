@@ -16,7 +16,7 @@ import {
   type SectionApi,
 } from "@/lib/api-collection";
 import { parseSpec } from "@/lib/openapi";
-import { hasLoginCredentials, parsePath } from "@/lib/flow";
+import { hasLoginCredentials, parsePath, pathNeedsTestAccount } from "@/lib/flow";
 import { rm } from "node:fs/promises";
 import { apkPath, runDir } from "@/lib/storage";
 import { iosAppDir } from "@/lib/ios";
@@ -71,20 +71,20 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
     if (webUrl) new URL(webUrl);
     const parsedPath = parsePath(targetPath);
     if (parsedPath.errors.length) return { ok: false, message: parsedPath.errors[0] };
-    const testData = str(fd, "testData");
-    const needsAccount =
-      parsedPath.steps.some((s) => s.kind === "login") || parsedPath.steps.some((s) => s.kind === "reach");
-    if (needsAccount && !hasLoginCredentials(testData)) {
+    const saved = await db.module.findUnique({
+      where: { id },
+      select: { testData: true, project: { select: { apiCollection: true } } },
+    });
+    if (!saved) return { ok: false, message: "That module no longer exists." };
+    // Story boxes start empty. A blank Test data field means keep the account already saved.
+    const testData = str(fd, "testData") || saved.testData;
+    if (pathNeedsTestAccount(parsedPath.steps) && !hasLoginCredentials(testData)) {
       return {
         ok: false,
         message:
-          'Screen path needs a test account (login or go to a screen). Add email: and password: under Story, then Save.',
+          "Screen path needs a test account. Add email: and password: under Story, then Save.",
       };
     }
-    const saved = await db.module.findUnique({
-      where: { id },
-      select: { project: { select: { apiCollection: true } } },
-    });
     if (fd.get("apiSelection") === "1" && saved?.project.apiCollection.trim()) {
       try {
         const collection = parseApiCollection(saved.project.apiCollection);
@@ -369,8 +369,14 @@ export async function startDesignCompare(fd: FormData) {
   await requireUser("QA");
   const moduleId = str(fd, "moduleId");
   const source = str(fd, "source") === "iOS" ? "iOS" : "Mobile";
-  const run = await db.run.create({ data: { moduleId, agent: source === "iOS" ? "iOS design" : "Design" } });
-  await enqueue(QUEUES.runDesignCompare, { runId: run.id, moduleId, source });
+  const last = await db.run.findFirst({
+    where: { moduleId, agent: source, status: "DONE" },
+    orderBy: { createdAt: "desc" },
+    select: { id: true },
+  });
+  if (!last) redirect(`/modules/${moduleId}?tab=run`);
+  await db.run.update({ where: { id: last.id }, data: { status: "RUNNING", finishedAt: null, error: null } });
+  await enqueue(QUEUES.runDesignCompare, { runId: last.id, moduleId, source, attach: true });
   redirect(`/modules/${moduleId}?tab=run`);
 }
 
@@ -385,8 +391,19 @@ export async function startWebRun(fd: FormData) {
 export async function startWebDesignCompare(fd: FormData) {
   await requireUser("QA");
   const moduleId = str(fd, "moduleId");
-  const run = await db.run.create({ data: { moduleId, agent: "Web design" } });
-  await enqueue(QUEUES.runWebDesign, { runId: run.id, moduleId });
+  const last = await db.run.findFirst({
+    where: { moduleId, agent: "Web", status: "DONE" },
+    orderBy: { createdAt: "desc" },
+    select: { id: true },
+  });
+  if (last) {
+    await db.run.update({ where: { id: last.id }, data: { status: "RUNNING", finishedAt: null, error: null } });
+    await enqueue(QUEUES.runWebDesign, { runId: last.id, moduleId });
+  } else {
+    // Stub / no web run yet — keep a dedicated design run that builds throwaway pages.
+    const run = await db.run.create({ data: { moduleId, agent: "Web design" } });
+    await enqueue(QUEUES.runWebDesign, { runId: run.id, moduleId });
+  }
   redirect(`/modules/${moduleId}?tab=run`);
 }
 

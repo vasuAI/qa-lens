@@ -124,6 +124,31 @@ function visibleStories(
 
 const ISSUE_KEY = /^[A-Za-z][A-Za-z0-9_]+-\d+$/;
 
+type StoryDraft = { storyKey: string; story: string; criteria: string; testData: string };
+
+/** The visible Story boxes start empty. Save must still send whatever is typed in them. */
+function syncVisibleStoryFields(form: HTMLFormElement, fallback: StoryDraft): StoryDraft {
+  const readVisible = (id: string) => {
+    const visible = document.getElementById(id);
+    return visible instanceof HTMLInputElement || visible instanceof HTMLTextAreaElement ? visible.value : "";
+  };
+  const writeNamed = (name: string, value: string) => {
+    const field = form.querySelector(`[name="${name}"]`);
+    if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) field.value = value;
+  };
+  const next = {
+    storyKey: readVisible("storyKeyDraft") || fallback.storyKey,
+    story: readVisible("storyDraft") || fallback.story,
+    criteria: readVisible("acceptanceCriteriaDraft") || fallback.criteria,
+    testData: readVisible("testDataDraft") || fallback.testData,
+  };
+  writeNamed("storyKey", next.storyKey);
+  writeNamed("story", next.story);
+  writeNamed("acceptanceCriteria", next.criteria);
+  writeNamed("testData", next.testData);
+  return next;
+}
+
 /** True once the text is a Jira key or a link that contains one, so partial typing does not call Jira. */
 function looksLikeJira(input: string) {
   const trimmed = input.trim();
@@ -221,6 +246,7 @@ export function InputsForm({
     criteria: mod.acceptanceCriteria,
     testData: mod.testData,
   });
+  const pendingSave = useRef<{ storyKey: string; story: string; criteria: string; testData: string } | null>(null);
   const [manual, setManual] = useState({ storyKey: "", story: "", criteria: "", testData: "" });
   const [touched, setTouched] = useState({ storyKey: false, story: false, criteria: false, testData: false });
   const manualRef = useRef(manual);
@@ -354,14 +380,18 @@ export function InputsForm({
 
   useEffect(() => {
     if (!state?.ok) return;
+    const submittedNow = pendingSave.current;
     const typed = touchedRef.current;
     const draft = manualRef.current;
-    setSaved((current) => ({
-      storyKey: typed.storyKey ? draft.storyKey : current.storyKey,
-      story: typed.story ? draft.story : current.story,
-      criteria: typed.criteria ? draft.criteria : current.criteria,
-      testData: typed.testData ? draft.testData : current.testData,
-    }));
+    setSaved((current) =>
+      submittedNow ?? {
+        storyKey: typed.storyKey ? draft.storyKey : current.storyKey,
+        story: typed.story ? draft.story : current.story,
+        criteria: typed.criteria ? draft.criteria : current.criteria,
+        testData: typed.testData ? draft.testData : current.testData,
+      },
+    );
+    pendingSave.current = null;
     setManual({ storyKey: "", story: "", criteria: "", testData: "" });
     setTouched({ storyKey: false, story: false, criteria: false, testData: false });
   }, [state]);
@@ -480,9 +510,10 @@ export function InputsForm({
     <form
       action={action}
       className="grid gap-4"
-      onSubmit={() => {
+      onSubmit={(event) => {
         if (pickTimer.current) clearTimeout(pickTimer.current);
         pickGen.current += 1;
+        pendingSave.current = syncVisibleStoryFields(event.currentTarget, submitted);
       }}
     >
       <input type="hidden" name="moduleId" value={mod.id} />
@@ -495,9 +526,9 @@ export function InputsForm({
         </>
       )}
       <input type="hidden" name="storyKey" value={submitted.storyKey} />
-      <input type="hidden" name="story" value={submitted.story} />
-      <input type="hidden" name="acceptanceCriteria" value={submitted.criteria} />
-      <input type="hidden" name="testData" value={submitted.testData} />
+      <textarea name="story" value={submitted.story} readOnly hidden />
+      <textarea name="acceptanceCriteria" value={submitted.criteria} readOnly hidden />
+      <textarea name="testData" value={submitted.testData} readOnly hidden />
       <div role="tablist" aria-label="Setup" className="flex w-fit flex-wrap gap-1 rounded-lg border border-line bg-surface-2 p-1">
         {SUBTABS.map((t) => (
           // Links, not buttons: a viewer's disabled fieldset would switch buttons off, but tabs must still work.
@@ -657,12 +688,12 @@ export function InputsForm({
           <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)]">
             <label className="grid gap-1 text-sm">
               Story key
-              <input id="storyKey" value={manual.storyKey} onChange={(e) => editManual("storyKey", e.target.value)} className="field" placeholder="CWC-12" />
+              <input id="storyKeyDraft" value={manual.storyKey} onChange={(e) => editManual("storyKey", e.target.value)} className="field" placeholder="CWC-12" />
             </label>
             <label className="grid gap-1 text-sm">
               Story
               <textarea
-                id="story"
+                id="storyDraft"
                 value={manual.story}
                 onChange={(e) => editManual("story", e.target.value)}
                 rows={6}
@@ -674,7 +705,7 @@ export function InputsForm({
           <label className="grid gap-1 text-sm">
             Acceptance criteria
             <textarea
-              id="acceptanceCriteria"
+              id="acceptanceCriteriaDraft"
               value={manual.criteria}
               onChange={(e) => editManual("criteria", e.target.value)}
               rows={8}
@@ -686,7 +717,7 @@ export function InputsForm({
             <span>
               Test data <span className="text-muted">(login, OTP, coupons — the agents read <code>email:</code>, <code>password:</code> and <code>otp:</code> lines)</span>
             </span>
-            <textarea id="testData" value={manual.testData} onChange={(e) => editManual("testData", e.target.value)} rows={4} className="field" placeholder={"email: qa@example.com\npassword: …"} />
+            <textarea id="testDataDraft" value={manual.testData} onChange={(e) => editManual("testData", e.target.value)} rows={4} className="field" placeholder={"email: qa@example.com\npassword: …"} />
           </label>
           <div className="grid gap-2 border-t border-line pt-4">
             <label className="grid gap-1 text-sm">
