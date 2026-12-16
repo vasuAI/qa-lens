@@ -27,6 +27,8 @@ model Module {
   apiSpec            String     @default("")
   apiBaseUrl         String     @default("")
   apiAuthHeader      String     @default("")
+  // Extra body/query params for the API agent (one key: value per line), separate from auth headers
+  apiParams          String     @default("")
   testData           String     @default("")
   // Mobile build (Android APK), stored under STORAGE_DIR/apks
   apkFile            String     @default("")

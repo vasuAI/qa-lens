@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { Endpoint } from "./openapi";
-import { describeEndpoints } from "./openapi";
+import { applyQueryParams, describeEndpoints, requestBodyForEndpoint, parseParamLines } from "./openapi";
 
 // ---------- shared rules ----------
 
@@ -50,6 +50,7 @@ type ModuleInput = {
   story: string;
   acceptanceCriteria: string;
   testData: string;
+  apiParams?: string;
 };
 
 // ---------- 1. test case generation ----------
@@ -154,14 +155,19 @@ export async function planApiChecks(
   cases: ApprovedCase[],
   endpoints: Endpoint[],
 ): Promise<ApiCheck[]> {
-  if (aiMode() === "mock") return mockPlan(cases, endpoints);
+  if (aiMode() === "mock") return mockPlan(cases, endpoints, mod.testData || "", mod.apiParams || "");
   const out = await structured(
     PlanSchema,
     `You turn approved QA test cases into concrete HTTP requests against the documented API.
 Only use endpoints from the spec. One or more checks per case; skip a case only if no endpoint can verify it.
-expectedStatus lists every status code that would count as correct behaviour.`,
+expectedStatus lists every status code that would count as correct behaviour.
+When the spec has no example body for POST/PUT/PATCH, build one from the request schema and Extra params / test data.
+Extra API params from Setup must be applied to the body or query when provided.`,
     `Test data:
 ${mod.testData || "(none)"}
+
+Extra API params (body or query):
+${mod.apiParams || "(none)"}
 
 API endpoints:
 ${describeEndpoints(endpoints)}
@@ -173,7 +179,7 @@ ${cases.map((c) => `${c.code}: ${c.title}\n  steps: ${c.steps.join(" / ")}\n  ex
   return out.checks;
 }
 
-function mockPlan(cases: ApprovedCase[], endpoints: Endpoint[]): ApiCheck[] {
+function mockPlan(cases: ApprovedCase[], endpoints: Endpoint[], testData: string, apiParams = ""): ApiCheck[] {
   const checks: ApiCheck[] = [];
   for (const e of endpoints) {
     const examples = e.examples.length ? e.examples : [{ name: "default", value: undefined }];
@@ -183,17 +189,34 @@ function mockPlan(cases: ApprovedCase[], endpoints: Endpoint[]): ApiCheck[] {
       if (!tc) continue;
       const negative = /invalid|expired|missing|bad|wrong/i.test(ex.name);
       const fourxx = e.documentedCodes.filter((c) => c >= 400 && c < 500);
+      const body = requestBodyForEndpoint(
+        { ...e, examples: ex.value !== undefined ? [{ name: ex.name, value: ex.value }] : [] },
+        testData,
+        apiParams,
+      );
+      // GET/DELETE: put Extra params on the query string when there is no body.
+      const path =
+        body || !["GET", "DELETE", "HEAD"].includes(e.method) || !parseParamLines(apiParams).length
+          ? e.path
+          : applyQueryParams(e.path, apiParams);
+      const expectedStatus = negative
+        ? fourxx.length
+          ? fourxx
+          : [400, 422]
+        : e.successCodes.length
+          ? e.successCodes
+          : [200, 201];
       checks.push({
         caseCode: tc.code,
         method: e.method as ApiCheck["method"],
-        path: e.path,
-        body: ex.value === undefined ? "" : JSON.stringify(ex.value),
-        expectedStatus: negative ? (fourxx.length ? fourxx : [400, 422]) : e.successCodes.length ? e.successCodes : [200, 201],
+        path,
+        body,
+        expectedStatus,
         expectation: tc.expected,
       });
     }
   }
-  return checks;
+  return checks.sort((a, b) => a.caseCode.localeCompare(b.caseCode));
 }
 
 // ---------- 3. judging results ----------
@@ -203,6 +226,8 @@ export type CheckResult = ApiCheck & {
   durationMs: number;
   responseBody: string;
   networkError?: string;
+  /** Headers actually sent (Authorization values are redacted). */
+  requestHeaders?: Record<string, string>;
 };
 
 const FindingSchema = z.object({

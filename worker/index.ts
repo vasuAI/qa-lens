@@ -65,36 +65,57 @@ async function handleGenerateCases({ jobId, moduleId }: GenerateCasesJob) {
   }
 }
 
+/** One header per line: `Name: value`. Authorization is kept as given; other names stay as typed. */
+function parseAuthHeaders(authHeader: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const line of authHeader.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const splitAt = trimmed.indexOf(":");
+    if (splitAt <= 0) continue;
+    const name = trimmed.slice(0, splitAt).trim();
+    const value = trimmed.slice(splitAt + 1).trim();
+    if (!name || !value) continue;
+    headers[name] = value;
+  }
+  return headers;
+}
+
+function redactHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    out[name] = /^authorization$/i.test(name) ? `${value.split(/\s+/)[0] || "set"} <redacted>` : value;
+  }
+  return out;
+}
+
 async function executeCheck(baseUrl: string, authHeader: string, check: ApiCheck): Promise<CheckResult> {
   const base = new URL(baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
   const url = new URL(check.path.replace(/^\//, ""), base);
   if (url.origin !== base.origin) throw new Error(`Refusing to call ${url.origin}; only ${base.origin} is allowed`);
 
-  const headers: Record<string, string> = { accept: "application/json" };
-  if (check.body) headers["content-type"] = "application/json";
-  for (const line of authHeader.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    const splitAt = trimmed.indexOf(":");
-    if (splitAt <= 0) continue;
-    headers[trimmed.slice(0, splitAt).trim()] = trimmed.slice(splitAt + 1).trim();
-  }
+  const headers: Record<string, string> = { accept: "application/json", ...parseAuthHeaders(authHeader) };
+  const body = check.body;
+  if (body) headers["content-type"] = "application/json";
   const started = Date.now();
+  const safeHeaders = redactHeaders(headers);
   try {
     const res = await fetch(url, {
       method: check.method,
       headers,
-      body: check.body || undefined,
+      body: body || undefined,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const text = await res.text();
-    return { ...check, status: res.status, durationMs: Date.now() - started, responseBody: text };
+    return { ...check, body, status: res.status, durationMs: Date.now() - started, responseBody: text, requestHeaders: safeHeaders };
   } catch (err) {
     return {
       ...check,
+      body,
       status: null,
       durationMs: Date.now() - started,
       responseBody: "",
       networkError: (err as Error).message,
+      requestHeaders: safeHeaders,
     };
   }
 }
@@ -153,6 +174,14 @@ async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
         : `No approved API cases, so the ${endpoints.length} saved endpoints are tested directly`,
     );
 
+    const authHeaders = parseAuthHeaders(mod.apiAuthHeader);
+    const authNames = Object.keys(authHeaders);
+    if (authNames.length) await note(`Auth headers from Setup: ${authNames.join(", ")}`);
+    else await note("No auth headers in Setup.");
+    if (mod.apiParams.trim()) {
+      await note(`Extra params from Setup: ${mod.apiParams.split(/\r?\n/).filter((l) => l.trim()).length} line(s)`);
+    }
+
     const checks = await planApiChecks(
       mod,
       approved.map((c) => ({ code: c.code, title: c.title, steps: c.steps as string[], expected: c.expected })),
@@ -171,12 +200,19 @@ async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
 
     await note("Reviewing results");
     const findings = (await judgeApiResults(results)).filter((f) => f.isIssue);
+    const replaced = await db.issue.deleteMany({ where: { moduleId, surface: "API", status: "OPEN", runId: { not: runId } } });
+    if (replaced.count) await note(`Replaced ${replaced.count} unreviewed API issues from earlier runs`);
     const code = await nextCode(moduleId, "QL", "issue");
     let n = 0;
     for (const f of findings) {
       const result = results.find((r) => r.caseCode === f.caseCode);
       const tc = approved.find((c) => c.code === f.caseCode);
       n += 1;
+      const headerLines = result?.requestHeaders
+        ? Object.entries(result.requestHeaders)
+            .map(([name, value]) => `${name}: ${value}`)
+            .join("\n")
+        : "";
       await db.issue.create({
         data: {
           moduleId,
@@ -193,7 +229,7 @@ async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
           evidence: result
             ? {
                 type: "api",
-                request: `${result.method} ${result.path}\n${prettyJson(result.body)}`,
+                request: `${result.method} ${result.path}\n${headerLines ? `${headerLines}\n` : ""}${prettyJson(result.body)}`,
                 response: `HTTP ${result.status ?? "no response"} · ${result.durationMs}ms\n${prettyJson(result.responseBody).slice(0, 4000)}`,
               }
             : {},

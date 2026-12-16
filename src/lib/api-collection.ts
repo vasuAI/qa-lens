@@ -1,4 +1,5 @@
 import YAML from "yaml";
+import { exampleFromSchema } from "./openapi";
 
 export type CollectedRequest = {
   section: string;
@@ -102,6 +103,21 @@ function fromPostman(root: Json): ApiCollection {
   return { baseUrl, requests };
 }
 
+/** Resolves local "#/components/..." refs so OpenAPI request schemas become real field lists. */
+function resolveRefs(node: unknown, root: Json, depth = 0): unknown {
+  if (depth > 6 || node === null || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map((n) => resolveRefs(n, root, depth + 1));
+  const obj = node as Json;
+  if (typeof obj.$ref === "string" && obj.$ref.startsWith("#/")) {
+    const target = obj.$ref
+      .slice(2)
+      .split("/")
+      .reduce<unknown>((acc, key) => asObj(acc)[key], root);
+    return resolveRefs(target, root, depth + 1);
+  }
+  return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, resolveRefs(v, root, depth + 1)]));
+}
+
 function fromOpenApi(root: Json): ApiCollection {
   const server = asObj((Array.isArray(root.servers) ? root.servers : [])[0]);
   const requests: CollectedRequest[] = [];
@@ -111,12 +127,21 @@ function fromOpenApi(root: Json): ApiCollection {
       if (!Object.keys(op).length) continue;
       const tags = Array.isArray(op.tags) ? op.tags.map(String).filter(Boolean) : [];
       const json = asObj(asObj(asObj(op.requestBody).content)["application/json"]);
+      let body = "";
+      if (json.example !== undefined) body = JSON.stringify(json.example);
+      else {
+        const schema = resolveRefs(json.schema, root);
+        if (schema) {
+          const sample = exampleFromSchema(schema);
+          if (sample !== undefined) body = JSON.stringify(sample);
+        }
+      }
       requests.push({
         section: tags[0] ?? "",
         name: String(op.summary ?? op.operationId ?? `${method.toUpperCase()} ${path}`),
         method: method.toUpperCase(),
         path,
-        body: json.example === undefined ? "" : JSON.stringify(json.example),
+        body,
         summary: String(op.summary ?? ""),
       });
     }
