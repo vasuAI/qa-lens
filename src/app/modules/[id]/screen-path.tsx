@@ -541,7 +541,7 @@ export function ScreenPathField({
                   )}
                   {s.kind === "login" && (
                     <p className="text-[12.5px] text-muted">
-                      Uses email / password / otp from Story &amp; test data, then taps the login button on the current
+                      Uses email / password / otp from Story, then taps the login button on the current
                       screen.
                     </p>
                   )}

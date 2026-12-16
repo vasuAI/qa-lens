@@ -97,7 +97,7 @@ export async function runMobileAgent(
     const pathNeedsAccount = pathCheck.steps.some((s) => s.kind === "login" || s.kind === "reach");
     if (opts.useTestAccount && pathNeedsAccount && !hasLoginCredentials(mod.testData)) {
       throw new Error(
-        "Screen path needs a test account. Open Setup → Story & test data, add email: and password: lines, Save, then re-run.",
+        "Screen path needs a test account. Open Setup → Story, add email: and password: lines, Save, then re-run.",
       );
     }
 

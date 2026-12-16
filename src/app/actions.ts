@@ -78,7 +78,7 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
       return {
         ok: false,
         message:
-          'Screen path needs a test account (login or go to a screen). Add email: and password: under Story & test data, then Save.',
+          'Screen path needs a test account (login or go to a screen). Add email: and password: under Story, then Save.',
       };
     }
     const saved = await db.module.findUnique({
@@ -118,6 +118,7 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
         apiSpec,
         apiBaseUrl,
         apiAuthHeader: str(fd, "apiAuthHeader"),
+        apiParams: str(fd, "apiParams"),
         figmaUrl,
         webUrl,
         targetPath,
@@ -463,6 +464,8 @@ export type UploadedStory = {
   story: string;
   acceptanceCriteria: string;
   testData: string;
+  /** Spreadsheet / Word file this row came from — used to remove one upload without clearing the rest. */
+  sourceFile?: string;
 };
 
 export type JiraStoryState =
@@ -515,36 +518,49 @@ export async function importStoryFiles(moduleId: string, fd: FormData): Promise<
   if (files.length > SHEET_LIMIT) return { ok: false, message: `Upload up to ${SHEET_LIMIT} files at a time.` };
   try {
     const stories: ImportedStory[] = [];
+    const sourceFiles: string[] = [];
     for (const file of files) {
       if (file.size > SHEET_BYTES) return { ok: false, message: `${file.name} is larger than 5 MB.` };
-      stories.push(...(await storiesFromFile(Buffer.from(await file.arrayBuffer()), file.name)));
+      const fromFile = await storiesFromFile(Buffer.from(await file.arrayBuffer()), file.name);
+      for (const story of fromFile) {
+        stories.push(story);
+        sourceFiles.push(file.name);
+      }
     }
-    const primaryAt = pickPrimary(stories, mod.storyKey, mod.name);
-    const primary = stories[primaryAt];
-    const testData = primary.testData || mod.testData;
-    await db.module.update({
-      where: { id: mod.id },
-      data: {
-        storyKey: primary.storyKey || null,
-        story: primary.story,
-        acceptanceCriteria: primary.acceptanceCriteria,
-        testData,
-      },
-    });
+    // Only overwrite this module when the batch is for it (empty module, matching key, or matching name).
+    // Extra uploads (e.g. another Jira export) stay as siblings so earlier stories are not wiped.
+    const bindHere = shouldBindToModule(stories, mod);
+    const primaryAt = bindHere ? pickPrimary(stories, mod.storyKey, mod.name) : -1;
+    const primary = primaryAt >= 0 ? stories[primaryAt] : null;
+    const testData = primary ? primary.testData || mod.testData : mod.testData;
+    if (primary) {
+      await db.module.update({
+        where: { id: mod.id },
+        data: {
+          storyKey: primary.storyKey || null,
+          story: primary.story,
+          acceptanceCriteria: primary.acceptanceCriteria,
+          testData,
+        },
+      });
+    }
     const siblings = await db.module.findMany({
       where: { projectId: mod.projectId },
       select: { id: true, name: true, storyKey: true, testData: true },
     });
-    const used = new Set<string>([mod.id]);
+    const used = new Set<string>(primary ? [mod.id] : []);
     const listed: UploadedStory[] = [];
-    listed[primaryAt] = {
-      id: mod.id,
-      name: mod.name,
-      storyKey: primary.storyKey,
-      story: primary.story,
-      acceptanceCriteria: primary.acceptanceCriteria,
-      testData,
-    };
+    if (primary && primaryAt >= 0) {
+      listed[primaryAt] = {
+        id: mod.id,
+        name: mod.name,
+        storyKey: primary.storyKey,
+        story: primary.story,
+        acceptanceCriteria: primary.acceptanceCriteria,
+        testData,
+        sourceFile: sourceFiles[primaryAt],
+      };
+    }
     for (let i = 0; i < stories.length; i++) {
       if (i === primaryAt) continue;
       const story = stories[i];
@@ -575,6 +591,7 @@ export async function importStoryFiles(moduleId: string, fd: FormData): Promise<
           story: story.story,
           acceptanceCriteria: story.acceptanceCriteria,
           testData: storedTest,
+          sourceFile: sourceFiles[i],
         };
         continue;
       }
@@ -597,16 +614,17 @@ export async function importStoryFiles(moduleId: string, fd: FormData): Promise<
         story: story.story,
         acceptanceCriteria: story.acceptanceCriteria,
         testData: story.testData,
+        sourceFile: sourceFiles[i],
       };
     }
     revalidatePath(`/modules/${moduleId}`);
     revalidatePath("/", "layout");
-    const read = stories.length > 1 ? `Read ${stories.length} stories.` : primary.storyKey ? `Read ${primary.storyKey}.` : "Read the story from your file.";
+    const read = stories.length > 1 ? `Read ${stories.length} stories.` : primary?.storyKey ? `Read ${primary.storyKey}.` : "Read the story from your file.";
     return {
       ok: true,
-      storyKey: primary.storyKey,
-      story: primary.story,
-      acceptanceCriteria: primary.acceptanceCriteria,
+      storyKey: primary ? primary.storyKey : mod.storyKey || "",
+      story: primary ? primary.story : mod.story,
+      acceptanceCriteria: primary ? primary.acceptanceCriteria : mod.acceptanceCriteria,
       testData,
       stories: listed.filter(Boolean),
       message: read,
@@ -623,6 +641,31 @@ function pickPrimary(stories: ImportedStory[], storyKey: string | null, moduleNa
   }
   const byName = stories.findIndex((story) => story.name.toLowerCase() === moduleName.toLowerCase());
   return byName >= 0 ? byName : 0;
+}
+
+/** True when this upload should fill/replace the open module, not only add sibling stories. */
+function shouldBindToModule(
+  stories: ImportedStory[],
+  mod: { storyKey: string | null; name: string; story: string },
+) {
+  if (!mod.story.trim() && !mod.storyKey) return true;
+  if (mod.storyKey && stories.some((story) => story.storyKey.toLowerCase() === mod.storyKey!.toLowerCase())) return true;
+  if (stories.some((story) => story.name.toLowerCase() === mod.name.toLowerCase())) return true;
+  return false;
+}
+
+/** Clears the story text on this module after its upload file is removed (keeps test data). */
+export async function clearModuleStory(moduleId: string): Promise<{ ok: boolean; message: string }> {
+  const denied = await notQa();
+  if (denied) return { ok: false, message: denied.message };
+  const mod = await db.module.findUnique({ where: { id: moduleId }, select: { id: true } });
+  if (!mod) return { ok: false, message: "That module no longer exists." };
+  await db.module.update({
+    where: { id: moduleId },
+    data: { storyKey: null, story: "", acceptanceCriteria: "" },
+  });
+  revalidatePath(`/modules/${moduleId}`);
+  return { ok: true, message: "Cleared the story from this module." };
 }
 
 export type JiraState = { ok: boolean; message: string } | null;
