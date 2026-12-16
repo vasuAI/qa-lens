@@ -7,13 +7,18 @@
 import { existsSync } from "node:fs";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { chromium } from "playwright";
 import sharp from "sharp";
 import type { Prisma, Severity } from "@prisma/client";
 import { db } from "../src/lib/db";
 import { fetchFrameImages, frameLink, type FigmaFrame, type FigmaText } from "../src/lib/figma";
+import { isFigmaStubUrl, renderFrameHtml } from "../src/lib/figma-stub";
 import { runDir, runFileUrl } from "../src/lib/storage";
 import { cachedFrames, containment, cropPair, dice, matchText, splitMatch, words } from "./design";
-import type { DomSnapshot, DomText, WebStep } from "./web";
+import { SNAPSHOT_JS, type DomSnapshot, type DomText, type WebStep } from "./web";
+
+const STUB_VIEWPORT = { width: 1440, height: 900 };
 
 const MATCH_THRESHOLD = 0.6;
 const CONFIDENT = 0.8;
@@ -47,11 +52,6 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
     await note("Started", { status: "RUNNING", startedAt: new Date() });
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
     if (!mod.figmaUrl) throw new Error("Add the Figma link in Setup first.");
-    const webRun = await db.run.findFirst({ where: { moduleId, agent: "Web", status: "DONE" }, orderBy: { createdAt: "desc" } });
-    const webSteps = ((webRun?.steps ?? []) as WebStep[]).filter((s) => (s.status ?? 200) < 400);
-    if (!webRun || !webSteps.length) throw new Error("Run the web agent first, so there are pages to compare with the design.");
-    const srcDir = runDir(webRun.id);
-    await note(`Using ${webSteps.length} pages from the web run of ${webRun.createdAt.toLocaleString("en-IN")}`);
 
     await note("Reading the Figma file");
     const { fileKey, frames, cached } = await cachedFrames(mod.figmaUrl, "web");
@@ -59,33 +59,54 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
     if (!frames.length) throw new Error("No desktop-sized frames (1024–2560 wide) found under the Figma link.");
     await note(`${frames.length} desktop frames in Figma`);
 
-    // ----- pair pages and frames -----
-    const best = new Map<string, Pair>();
-    const unmatched: string[] = [];
-    for (const step of webSteps) {
-      const snap = JSON.parse(await readFile(path.join(srcDir, step.dom), "utf8")) as DomSnapshot;
-      const appWords = words(snap.texts.filter((t) => !t.edit).map((t) => t.t));
-      let top: Pair | null = null;
-      for (const frame of frames) {
-        const fw = words(frame.texts.map((t) => t.text));
-        const score = 0.5 * dice(appWords, fw) + 0.5 * containment(appWords, fw);
-        if (!top || score > top.score) top = { step, snap, frame, score };
-      }
-      if (!top || top.score < MATCH_THRESHOLD) {
-        unmatched.push(`"${step.screen}"`);
-        continue;
-      }
-      const prev = best.get(top.frame.id);
-      if (!prev || top.score > prev.score) best.set(top.frame.id, top);
-    }
-    const pairs = [...best.values()].sort((a, b) => a.step.n - b.step.n);
-    for (const p of pairs) await note(`Page "${p.step.screen}" ↔ Figma "${p.frame.name}" · ${Math.round(p.score * 100)}% match`);
-    if (unmatched.length) await note(`No matching Figma frame for: ${unmatched.join(", ")}`);
-    if (!pairs.length) throw new Error("None of the pages matched a Figma frame. Check that the link points at this web app's designs.");
-    await db.run.update({ where: { id: runId }, data: { total: pairs.length } });
-
     const dir = runDir(runId);
     await mkdir(dir, { recursive: true });
+
+    const stubMode = isFigmaStubUrl(mod.webUrl) || (!mod.webUrl.trim() && !!mod.figmaUrl.trim());
+    let pairs: Pair[] = [];
+    let appShotRunId = runId;
+
+    if (stubMode) {
+      await note("Figma stub mode — building throwaway pages from frame text (no checked-in copy file)");
+      pairs = await buildStubPairs(frames, dir, note);
+      appShotRunId = runId;
+    } else {
+      const webRun = await db.run.findFirst({ where: { moduleId, agent: "Web", status: "DONE" }, orderBy: { createdAt: "desc" } });
+      const webSteps = ((webRun?.steps ?? []) as WebStep[]).filter((s) => (s.status ?? 200) < 400);
+      if (!webRun || !webSteps.length) {
+        throw new Error(
+          "Run the web agent first, or set the web URL to the Figma stub (Setup → Use Figma stub) so pages can be built from the design.",
+        );
+      }
+      const srcDir = runDir(webRun.id);
+      appShotRunId = webRun.id;
+      await note(`Using ${webSteps.length} pages from the web run of ${webRun.createdAt.toLocaleString("en-IN")}`);
+
+      const best = new Map<string, Pair>();
+      const unmatched: string[] = [];
+      for (const step of webSteps) {
+        const snap = JSON.parse(await readFile(path.join(srcDir, step.dom), "utf8")) as DomSnapshot;
+        const appWords = words(snap.texts.filter((t) => !t.edit).map((t) => t.t));
+        let top: Pair | null = null;
+        for (const frame of frames) {
+          const fw = words(frame.texts.map((t) => t.text));
+          const score = 0.5 * dice(appWords, fw) + 0.5 * containment(appWords, fw);
+          if (!top || score > top.score) top = { step, snap, frame, score };
+        }
+        if (!top || top.score < MATCH_THRESHOLD) {
+          unmatched.push(`"${step.screen}"`);
+          continue;
+        }
+        const prev = best.get(top.frame.id);
+        if (!prev || top.score > prev.score) best.set(top.frame.id, top);
+      }
+      pairs = [...best.values()].sort((a, b) => a.step.n - b.step.n);
+      for (const p of pairs) await note(`Page "${p.step.screen}" ↔ Figma "${p.frame.name}" · ${Math.round(p.score * 100)}% match`);
+      if (unmatched.length) await note(`No matching Figma frame for: ${unmatched.join(", ")}`);
+      if (!pairs.length) throw new Error("None of the pages matched a Figma frame. Check that the link points at this web app's designs.");
+    }
+
+    await db.run.update({ where: { id: runId }, data: { total: pairs.length } });
     const found: Found[] = [];
 
     for (const [i, p] of pairs.entries()) {
@@ -254,7 +275,7 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
           await note(`Figma image for "${p.frame.name}" not downloaded (${err.message}); issues are saved without the Figma crop`);
           return undefined;
         });
-      const appPng = await readFile(path.join(srcDir, p.step.file));
+      const appPng = await readFile(path.join(stubMode ? dir : runDir(appShotRunId), p.step.file));
       if (figPng) {
         const fig = await sharp(figPng).resize({ width: p.snap.width }).png().toBuffer();
         await writeFile(path.join(dir, `figma-${tag}.png`), fig);
@@ -262,7 +283,7 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
         for (const f of found.slice(before)) {
           if (!f.figRect || !f.appRect) continue;
           k += 1;
-          f.crop = await cropPair(fig, appPng, f.figRect, f.appRect, dir, `${tag}-${k}`);
+          f.crop = (await cropPair(fig, appPng, f.figRect, f.appRect, dir, `${tag}-${k}`)) ?? undefined;
         }
         const half = 480;
         const [a, b] = [await sharp(fig).resize({ width: half }).png().toBuffer(), await sharp(appPng).resize({ width: half }).png().toBuffer()];
@@ -297,14 +318,16 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
           evidence: {
             type: "design",
             figma: f.crop ? runFileUrl(runId, f.crop.figma) : existsSync(path.join(runDir(runId), `figma-${tag}.png`)) ? runFileUrl(runId, `figma-${tag}.png`) : null,
-            app: f.crop ? runFileUrl(runId, f.crop.app) : runFileUrl(webRun.id, f.pair.step.file),
+            app: f.crop ? runFileUrl(runId, f.crop.app) : runFileUrl(appShotRunId, f.pair.step.file),
             diff: null,
             frame: f.pair.frame.name,
             figmaLink: frameLink(fileKey, f.pair.frame.id),
             rows: f.rows,
           },
           confidence: f.confidence,
-          reasoning: "Browser-computed styles and element boxes compared with the Figma layers of the matched frame. Values are in Figma units.",
+          reasoning: stubMode
+            ? "Throwaway page built from Figma text layers, compared with the rendered Figma frame. Values are in Figma units."
+            : "Browser-computed styles and element boxes compared with the Figma layers of the matched frame. Values are in Figma units.",
         },
       });
     }
@@ -312,6 +335,54 @@ export async function runWebDesignCompare(runId: string, moduleId: string, nextI
   } catch (err) {
     console.error("[run-web-design]", err);
     await note(`Failed: ${(err as Error).message}`, { status: "FAILED", error: (err as Error).message, finishedAt: new Date() });
+  }
+}
+
+/** Render each Figma frame as HTML, open in Chromium, capture DOM + screenshot — 1:1 pairs. */
+async function buildStubPairs(
+  frames: FigmaFrame[],
+  dir: string,
+  note: (line: string, data?: Prisma.RunUpdateInput) => Promise<void>,
+): Promise<Pair[]> {
+  const browser = await chromium.launch();
+  try {
+    const ctx = await browser.newContext({ viewport: STUB_VIEWPORT, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    const pairs: Pair[] = [];
+    for (const [i, frame] of frames.entries()) {
+      const tag = String(i + 1).padStart(2, "0");
+      // No sibling nav — sticky frame links would pollute DOM text matching against Figma.
+      const html = renderFrameHtml(frame);
+      const htmlFile = path.join(dir, `stub-${tag}.html`);
+      const shotFile = `stub-${tag}.png`;
+      const domFile = `stub-${tag}.json`;
+      await writeFile(htmlFile, html);
+      await page.goto(pathToFileURL(htmlFile).href, { waitUntil: "load", timeout: 30_000 });
+      const snap = (await page.evaluate(SNAPSHOT_JS)) as DomSnapshot;
+      snap.url = `figma-stub://${frame.id}`;
+      snap.title = frame.name;
+      snap.heading = frame.name;
+      await page.screenshot({ path: path.join(dir, shotFile), fullPage: true });
+      await writeFile(path.join(dir, domFile), JSON.stringify(snap));
+      const step: WebStep = {
+        n: i + 1,
+        file: shotFile,
+        dom: domFile,
+        action: `Figma stub · ${frame.name}`,
+        screen: frame.name || `Frame ${i + 1}`,
+        url: snap.url,
+        width: snap.width || STUB_VIEWPORT.width,
+        loadMs: null,
+        loggedIn: false,
+        status: 200,
+      };
+      // snap is already in memory; design loop expects snap on the pair (not re-read from web run)
+      pairs.push({ step, snap, frame, score: 1 });
+      await note(`Stub page "${step.screen}" ↔ Figma "${frame.name}" · 100% match (built from frame text)`);
+    }
+    return pairs;
+  } finally {
+    await browser.close();
   }
 }
 

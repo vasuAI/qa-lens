@@ -22,6 +22,7 @@ import {
 } from "@/app/actions";
 import { DeleteButton } from "@/app/delete-button";
 import { catalogOf, requestKey, tryParseApiCollection } from "@/lib/api-collection";
+import { isFigmaStubUrl } from "@/lib/figma-stub";
 import { jiraConfigured } from "@/lib/jira";
 import { parseSpec } from "@/lib/openapi";
 import { readStoryParts } from "@/lib/story-text";
@@ -318,6 +319,8 @@ function RunPanel({
   hasIosRun: boolean;
 }) {
   const apiApproved = cases.filter((c) => c.status === "APPROVED" && /api/i.test(c.surface)).length;
+  // Stub mode: web URL points at /api/figma-stub/…, or URL empty + Figma set — compare builds pages from frame text.
+  const stubMode = isFigmaStubUrl(webUrl) || (!webUrl.trim() && !!figma.trim());
   // Each agent has its own queue and device, so they run side by side; only a second run of the same
   // agent (and its Figma compare) has to wait.
   const busy = (...agents: string[]) =>
@@ -348,13 +351,13 @@ function RunPanel({
   );
   const figmaCheck = (agent: "web" | "mobile" | "ios", what: string) =>
     check(agent, "compareFigma", `Compare ${what} with Figma`, !!figma, !figma, figma ? "" : "Add the Figma link in Setup to turn this on");
-  const again = (action: (fd: FormData) => Promise<void>, show: boolean, agent: string, source?: string) =>
+  const again = (action: (fd: FormData) => Promise<void>, show: boolean, agent: string, source?: string, label?: string) =>
     figma && show ? (
       <form action={action}>
         <input type="hidden" name="moduleId" value={moduleId} />
         {source && <input type="hidden" name="source" value={source} />}
         <button className="text-xs text-muted underline hover:text-ink disabled:opacity-50" disabled={busy(...BUSY[agent])}>
-          Figma changed? Compare the last run again
+          {label ?? "Figma changed? Compare the last run again"}
         </button>
       </form>
     ) : null;
@@ -392,7 +395,13 @@ function RunPanel({
           <div>
             <h2 className="text-[14.5px] font-semibold">Web agent</h2>
             <p className="mt-0.5 text-[12.5px] text-muted">
-              {webUrl ? <span className="break-all">{webUrl}</span> : <>Add the web app URL in {inputs} first.</>}
+              {webUrl ? (
+                <span className="break-all">{webUrl}</span>
+              ) : stubMode ? (
+                <>No web URL — Figma stub will build throwaway pages on compare (or set a URL in {inputs}).</>
+              ) : (
+                <>Add the web app URL in {inputs} first.</>
+              )}
             </p>
           </div>
           {check("web", "useTestAccount", "Log in with the test account", true)}
@@ -463,7 +472,17 @@ function RunPanel({
         </form>
       </div>
       <div className="flex flex-wrap justify-end gap-4">
-        {again(startWebDesignCompare, hasWebRun, "Web design")}
+        {again(
+          startWebDesignCompare,
+          hasWebRun || stubMode,
+          "Web design",
+          undefined,
+          stubMode && !hasWebRun
+            ? "Compare Figma stub pages with the design"
+            : stubMode
+              ? "Figma changed? Rebuild stub pages and compare again"
+              : undefined,
+        )}
         {again(startDesignCompare, hasMobileRun, "Mobile", "Mobile")}
         {again(startDesignCompare, hasIosRun, "iOS", "iOS")}
       </div>

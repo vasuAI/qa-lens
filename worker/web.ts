@@ -72,7 +72,7 @@ type Found = {
 };
 
 // Runs inside the page. Plain JS string so the TypeScript build cannot inject helpers the browser lacks.
-const SNAPSHOT_JS = `(() => {
+export const SNAPSHOT_JS = `(() => {
   const W = innerWidth;
   const rgb = (c) => {
     const m = (c || "").match(/rgba?\\(([^)]+)\\)/);

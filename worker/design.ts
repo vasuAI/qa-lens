@@ -1,15 +1,17 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
 import pixelmatch from "pixelmatch";
 import type { Prisma, Severity } from "@prisma/client";
 import { db } from "../src/lib/db";
-import { fetchFrameImages, fetchFrames, frameLink, type FigmaFrame, type FigmaText, type FrameKind } from "../src/lib/figma";
-import { runDir, runFileUrl, STORAGE_DIR } from "../src/lib/storage";
+import { cachedFrames } from "../src/lib/figma-cache";
+import { fetchFrameImages, frameLink, type FigmaFrame, type FigmaText } from "../src/lib/figma";
+import { runDir, runFileUrl } from "../src/lib/storage";
 import { aiMode, compareWithDesign } from "../src/lib/ai";
 import type { Step, StepText } from "./mobile";
 import { compareElements, type Anchor, type Raw, type Rect } from "./ui-diff";
+
+export { cachedFrames };
 
 const DYNAMIC =
   /^(mon|tue|wed|thu|fri|sat|sun)(day|s|nesday|rsday|urday)?,?( \d{1,2})?$|^\d{1,2}$|^(today|yesterday|tomorrow)\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}\b|\b\d{4}\b/i;
@@ -79,21 +81,30 @@ export async function runDesignCompare(
     await note(`${frames.length} phone frames in Figma`);
 
     // ----- pair each distinct app screen with its closest Figma frame -----
+    // Skip dates, weekday chips and long feed cards when pairing — those change per user/day and
+    // drown out the stable chrome (Home / Logs / Insights / More) that Figma shares.
+    const pairTexts = (texts: { t?: string; text?: string; edit?: boolean }[]) =>
+      texts
+        .filter((t) => !t.edit)
+        .map((t) => (t.t ?? t.text ?? "").trim())
+        .filter((t) => t.length >= 2 && t.length <= 80 && !DYNAMIC.test(t));
     const distinct = new Map<string, Step>();
     for (const s of appSteps) {
-      const k = [...words(s.texts!.filter((t) => !t.edit).map((t) => t.t))].sort().join(" ");
+      const k = [...words(pairTexts(s.texts!))].sort().join(" ");
       if (!distinct.has(k)) distinct.set(k, s);
     }
     const best = new Map<string, Pair>(); // frame id -> best app screen
     const unmatched: string[] = [];
     for (const step of distinct.values()) {
-      const appWords = words(step.texts!.filter((t) => !t.edit).map((t) => t.t));
+      const appWords = words(pairTexts(step.texts!));
       let top: Pair | null = null;
       for (const frame of frames) {
-        const fw = words(frame.texts.map((t) => t.text));
-        // Tall (scrolling) frames hold more words than one app viewport, so weigh how much of the
-        // app screen is in the frame as well as the overall overlap.
-        const score = 0.5 * dice(appWords, fw) + 0.5 * containment(appWords, fw);
+        const fw = words(pairTexts(frame.texts.map((t) => ({ text: t.text }))));
+        const d = dice(appWords, fw);
+        const c = containment(appWords, fw);
+        // Tall (scrolling) frames hold more words than one app viewport — containment of the
+        // screen's chrome matters more than overall Dice overlap.
+        const score = fw.size > appWords.size * 1.8 ? 0.25 * d + 0.75 * c : 0.5 * d + 0.5 * c;
         if (!top || score > top.score) top = { step, frame, score };
       }
       if (!top || top.score < MATCH_THRESHOLD) {
@@ -228,7 +239,7 @@ export async function runDesignCompare(
         // Screens matched with less certainty: still reported, but marked for review.
         const sure = p.score >= COPY_THRESHOLD;
         for (const [k, el] of r.elements.entries()) {
-          const crop = await cropPair(figResized, appPng, el.figRect, el.appRect, dir, `${tag}-${k + 1}`);
+          const crop = (await cropPair(figResized, appPng, el.figRect, el.appRect, dir, `${tag}-${k + 1}`)) ?? undefined;
           const big = el.rows.some((row) => /Height|Width/.test(row.property) && Math.abs(+row.app - +row.design) / +row.design >= 0.25);
           const what =
             el.kind === "field" || el.label.startsWith("Top ")
@@ -250,7 +261,7 @@ export async function runDesignCompare(
           });
         }
         for (const [k, g] of r.gaps.entries()) {
-          const crop = await cropPair(figResized, appPng, g.figRect, g.appRect, dir, `${tag}-g${k + 1}`);
+          const crop = (await cropPair(figResized, appPng, g.figRect, g.appRect, dir, `${tag}-g${k + 1}`)) ?? undefined;
           found.push({
             title: `${p.step.screen} screen · Spacing between ${g.above} and ${g.below}: ${g.app} vs ${g.design} in Figma`,
             severity: "MINOR",
@@ -334,21 +345,6 @@ export async function runDesignCompare(
   }
 }
 
-// ---------- Figma cache (reading a whole file can take minutes) ----------
-
-export async function cachedFrames(url: string, kind: FrameKind = "phone"): Promise<{ fileKey: string; frames: FigmaFrame[]; cached: boolean }> {
-  const key = createHash("sha1").update(`v2|${kind}|${url}`).digest("hex").slice(0, 16);
-  const file = path.join(STORAGE_DIR, "figma-cache", `${key}.json`);
-  try {
-    const st = await stat(file);
-    if (Date.now() - st.mtimeMs < 6 * 3600_000) return { ...JSON.parse(await readFile(file, "utf8")), cached: true };
-  } catch {}
-  const data = await fetchFrames(url, kind);
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify(data));
-  return { ...data, cached: false };
-}
-
 // ---------- matching ----------
 
 export const norm = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9@.' ]+/g, " ").replace(/\s+/g, " ").trim();
@@ -430,17 +426,29 @@ export const toRaw = async (png: Buffer): Promise<Raw> => {
 export async function cropPair(figPng: Buffer, appPng: Buffer, fr: Rect, ar: Rect, dir: string, tag: string) {
   const one = async (png: Buffer, r: Rect, name: string) => {
     const meta = await sharp(png).metadata();
-    const W = meta.width!;
-    const H = meta.height!;
-    const top = Math.max(0, Math.round(r.y1 - 160));
-    const bottom = Math.min(H, Math.round(r.y2 + 160));
+    const W = meta.width ?? 0;
+    const H = meta.height ?? 0;
+    if (W < 1 || H < 1) return null;
+    // A layer can sit above the frame, so y can be negative. Keep only the part that is on the image.
+    const y1 = Math.min(r.y1, r.y2);
+    const y2 = Math.max(r.y1, r.y2);
+    const top = Math.max(0, Math.round(y1 - 160));
+    const bottom = Math.min(H, Math.round(y2 + 160));
+    if (top >= H || bottom - top < 1) return null;
+    const x1 = Math.max(0, Math.min(W - 1, Math.round(Math.min(r.x1, r.x2))));
+    const yy1 = Math.max(0, Math.min(H - 1, Math.round(y1)));
+    const x2 = Math.max(x1 + 1, Math.min(W, Math.round(Math.max(r.x1, r.x2))));
+    const yy2 = Math.max(yy1 + 1, Math.min(H, Math.round(y2)));
     const pad = 6;
-    const box = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${r.x1 - pad}" y="${r.y1 - pad}" width="${r.x2 - r.x1 + pad * 2}" height="${r.y2 - r.y1 + pad * 2}" fill="none" stroke="#ff1f5a" stroke-width="6" rx="10"/></svg>`;
+    const box = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${x1 - pad}" y="${yy1 - pad}" width="${Math.max(1, x2 - x1 + pad * 2)}" height="${Math.max(1, yy2 - yy1 + pad * 2)}" fill="none" stroke="#ff1f5a" stroke-width="6" rx="10"/></svg>`;
     const marked = await sharp(png).composite([{ input: Buffer.from(box), left: 0, top: 0 }]).png().toBuffer();
     await sharp(marked).extract({ left: 0, top, width: W, height: bottom - top }).png().toFile(path.join(dir, name));
     return name;
   };
-  return { figma: await one(figPng, fr, `el-${tag}-figma.png`), app: await one(appPng, ar, `el-${tag}-app.png`) };
+  const figma = await one(figPng, fr, `el-${tag}-figma.png`);
+  const app = await one(appPng, ar, `el-${tag}-app.png`);
+  if (!figma || !app) return null;
+  return { figma, app };
 }
 
 async function pixelDiff(figPng: Buffer, appPng: Buffer, width: number) {
