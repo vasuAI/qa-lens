@@ -26,6 +26,7 @@ button, input { font: inherit; }
 .brand { font-family: "PT Serif", serif; font-size: 22px; font-weight: 700; }
 h1 { font-family: "PT Serif", serif; font-size: 28px; line-height: 1.2; margin: 0 0 8px; }
 h2 { font-size: 16px; margin: 0 0 6px; }
+p, h1, h2, a, button, label { overflow-wrap: anywhere; }
 p { margin: 0; line-height: 1.5; }
 .muted { color: var(--muted); font-size: 14px; }
 .stack { display: grid; gap: 12px; }

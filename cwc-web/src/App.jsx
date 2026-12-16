@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { isSignedIn, signIn, signOut } from "./auth.js";
+import { COPY } from "./copy.js";
 
 function useTitle(title) {
   useEffect(() => {
@@ -13,7 +14,6 @@ function Shell({ children, signedIn }) {
     <div className="shell">
       <header className="top">
         <span className="brand">CWC</span>
-        <span className="muted">Daily Catholic faith-based cycle logs</span>
       </header>
       {children}
       {signedIn && (
@@ -29,6 +29,16 @@ function Shell({ children, signedIn }) {
   );
 }
 
+function Lines({ items }) {
+  return (
+    <div className="stack">
+      {items.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+    </div>
+  );
+}
+
 function Guard({ children }) {
   if (!isSignedIn()) return <Navigate to="/login" replace />;
   return children;
@@ -40,7 +50,7 @@ function Welcome() {
     <Shell>
       <div className="hero stack">
         <h1>Welcome</h1>
-        <p>Daily Catholic faith-based cycle logs, period predictions, and education for your cycle.</p>
+        <Lines items={COPY.welcome} />
         <Link className="btn" to="/login">Get Started</Link>
       </div>
     </Shell>
@@ -73,7 +83,7 @@ function Login() {
     <Shell>
       <div className="stack">
         <h1>Log in</h1>
-        <p className="muted">Please Log in to continue.</p>
+        <Lines items={COPY.login} />
         <form method="post" className="stack" onSubmit={onSubmit}>
           {error && <p className="error" role="alert">{error}</p>}
           <label>
@@ -97,26 +107,8 @@ function Home() {
     <Guard>
       <Shell signedIn>
         <h1>Home</h1>
-        <p className="muted">Your cycle, education, and period predictions for today.</p>
-        <div className="stack" style={{ marginTop: 16 }}>
-          <section className="card peach">
-            <div className="row">
-              <h2>Cycle day 14</h2>
-              <span className="pill">Fertile window</span>
-            </div>
-            <p className="muted">The fertile window is the period during which pregnancy is possible. It includes the days leading up to ovulation and the day of ovulation.</p>
-          </section>
-          <section className="card">
-            <h2>Period predictions</h2>
-            <p className="muted">A menstrual period commonly lasts between 2 and 7 days. Your next period is predicted in 14 days.</p>
-            <Link to="/predictions">Open period predictions</Link>
-          </section>
-          <section className="card blush">
-            <h2>Education</h2>
-            <p className="muted">Urinary Hormone Analysis and cycle education for today.</p>
-            <Link to="/education">Open education</Link>
-          </section>
-        </div>
+        <Lines items={COPY.home} />
+        <Link to="/predictions">Period predictions</Link>
       </Shell>
     </Guard>
   );
@@ -128,20 +120,7 @@ function Education() {
     <Guard>
       <Shell signedIn>
         <h1>Education</h1>
-        <div className="stack" style={{ marginTop: 16 }}>
-          <article className="card">
-            <h2>Urinary Hormone Analysis</h2>
-            <p className="muted">Estrogen and luteinizing hormone readings help mark the fertile window.</p>
-          </article>
-          <article className="card lilac">
-            <h2>The fertile window</h2>
-            <p className="muted">The fertile window is the period during which pregnancy is possible. It includes the days leading up to ovulation and the day of ovulation.</p>
-          </article>
-          <article className="card">
-            <h2>Period length</h2>
-            <p className="muted">A menstrual period commonly lasts between 2 and 7 days. Duration can vary from person to person.</p>
-          </article>
-        </div>
+        <Lines items={COPY.education} />
       </Shell>
     </Guard>
   );
@@ -153,17 +132,7 @@ function Predictions() {
     <Guard>
       <Shell signedIn>
         <h1>Period predictions</h1>
-        <div className="stack" style={{ marginTop: 16 }}>
-          <section className="card peach">
-            <h2>Next period</h2>
-            <p className="muted">Predicted in 14 days. A menstrual period commonly lasts between 2 and 7 days.</p>
-          </section>
-          <section className="card">
-            <h2>Ovulation</h2>
-            <p className="muted">The fertile window includes the days leading up to ovulation and the day of ovulation.</p>
-          </section>
-          <Link to="/home">Back to Home</Link>
-        </div>
+        <Lines items={COPY.predictions} />
       </Shell>
     </Guard>
   );
@@ -175,17 +144,7 @@ function Community() {
     <Guard>
       <Shell signedIn>
         <h1>Community</h1>
-        <p className="muted">Catholic Community near you.</p>
-        <div className="stack" style={{ marginTop: 16 }}>
-          <article className="card">
-            <h2>Pastors</h2>
-            <p className="muted">Find a pastor in your parish.</p>
-          </article>
-          <article className="card blush">
-            <h2>Parishes</h2>
-            <p className="muted">Local parish name is shown after you join a community.</p>
-          </article>
-        </div>
+        <Lines items={COPY.community} />
       </Shell>
     </Guard>
   );
@@ -197,16 +156,7 @@ function Cycles() {
     <Guard>
       <Shell signedIn>
         <h1>Cycles</h1>
-        <div className="stack" style={{ marginTop: 16 }}>
-          <section className="card">
-            <h2>Current cycle</h2>
-            <p className="muted">Day 14 of 28. Bleeding usually lasts between 2 and 7 days.</p>
-          </section>
-          <section className="card lilac">
-            <h2>Logs</h2>
-            <p className="muted">Daily Catholic faith-based cycle logs for hormones, bleeding, and symptoms.</p>
-          </section>
-        </div>
+        <Lines items={COPY.cycles} />
       </Shell>
     </Guard>
   );
@@ -219,12 +169,8 @@ function Profile() {
     <Guard>
       <Shell signedIn>
         <h1>Profile</h1>
-        <div className="stack" style={{ marginTop: 16 }}>
-          <section className="card">
-            <h2>Personal info</h2>
-            <p className="muted">devang.singh8@appinventiv.com</p>
-          </section>
-          <Link className="card" to="/help">Help &amp; Support</Link>
+        <Lines items={COPY.profile} />
+        <Link to="/help">Help &amp; Support</Link>
           <button
             className="btn ghost"
             type="button"
@@ -235,7 +181,6 @@ function Profile() {
           >
             Log out
           </button>
-        </div>
       </Shell>
     </Guard>
   );
@@ -247,10 +192,7 @@ function Help() {
     <Guard>
       <Shell signedIn>
         <h1>Help &amp; Support</h1>
-        <div className="card" style={{ marginTop: 16 }}>
-          <p>Please describe your issue before sending it to support. This page lists common answers about cycle logs, period predictions, and education.</p>
-        </div>
-        <p style={{ marginTop: 12 }}><Link to="/profile">Back to Profile</Link></p>
+        <Lines items={COPY.help} />
       </Shell>
     </Guard>
   );
