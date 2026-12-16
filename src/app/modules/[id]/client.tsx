@@ -2,8 +2,9 @@
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { applyApiSelection, importApiCollection, importStoryFiles, readJiraStory, saveInputs, sendToJira, type CatalogRequest, type JiraState, type SaveState, type UploadedStory } from "@/app/actions";
+import { applyApiSelection, clearModuleStory, importApiCollection, importStoryFiles, readJiraStory, saveInputs, sendToJira, type CatalogRequest, type JiraState, type SaveState, type UploadedStory } from "@/app/actions";
 import { presentStory } from "@/lib/story-text";
+import { figmaStubBasePath, isFigmaStubUrl } from "@/lib/figma-stub";
 import { rememberedFileNames, rememberedStories, rememberFileNames, rememberStories } from "@/app/story-memory";
 import { rememberedRunOpt, rememberRunOpt } from "@/app/run-opt-memory";
 import { ScreenPathField } from "./screen-path";
@@ -67,6 +68,7 @@ type Inputs = {
   apiSpec: string;
   apiBaseUrl: string;
   apiAuthHeader: string;
+  apiParams: string;
   figmaUrl: string;
   webUrl: string;
   targetPath: string;
@@ -74,16 +76,24 @@ type Inputs = {
 
 const SUBTABS = [
   { key: "app", label: "App & design" },
-  { key: "upload", label: "Upload story" },
-  { key: "type", label: "Story & test data" },
+  { key: "story", label: "Story" },
   { key: "api", label: "API" },
   { key: "path", label: "Screen path" },
 ] as const;
 type SubTab = (typeof SUBTABS)[number]["key"];
 
 function startTab(initial?: string): SubTab {
-  if (initial === "story") return "upload";
+  if (initial === "upload" || initial === "type" || initial === "story") return "story";
   return SUBTABS.some((tab) => tab.key === initial) ? (initial as SubTab) : "app";
+}
+
+/** True when this uploaded story came from the named file (or its key matches the file prefix for older uploads). */
+function storyFromFile(story: UploadedStory, fileName: string) {
+  if (story.sourceFile) return story.sourceFile === fileName;
+  const key = story.storyKey.trim();
+  if (!key) return false;
+  const base = fileName.replace(/\.[^.]+$/, "");
+  return base.toLowerCase().startsWith(key.toLowerCase());
 }
 
 /** One card per module, and one card per story key. The module open on this page wins when a key is repeated. */
@@ -185,6 +195,7 @@ export function InputsForm({
   const [catalog, setCatalog] = useState(initialCatalog);
   const [picked, setPicked] = useState(initialPicked);
   const [apiBaseUrl, setApiBaseUrl] = useState(mod.apiBaseUrl);
+  const [webUrl, setWebUrl] = useState(mod.webUrl);
   const [swaggerUrl, setSwaggerUrl] = useState("");
   const [fileName, setFileName] = useState("");
   const [preview, setPreview] = useState<string[]>(() => savedSections(initialCatalog, initialPicked));
@@ -195,7 +206,7 @@ export function InputsForm({
   useEffect(() => {
     if (initial !== "story") return;
     const url = new URL(window.location.href);
-    url.searchParams.set("in", "upload");
+    url.searchParams.set("in", "story");
     window.history.replaceState(null, "", url);
   }, [initial]);
   const pick = (t: SubTab) => {
@@ -261,7 +272,7 @@ export function InputsForm({
         setImported(stories);
         rememberStories(mod.id, stories);
         setJira({ busy: false, ok: true, msg: result.message });
-        pick("upload");
+        pick("story");
       });
     });
   }
@@ -279,21 +290,61 @@ export function InputsForm({
       setSheet({ busy: false, ok: false, msg: result.message });
       return;
     }
-    setSaved({
-      storyKey: result.storyKey,
-      story: result.story,
-      criteria: result.acceptanceCriteria,
-      testData: result.testData,
-    });
-    if (result.stories?.length) {
-      setImported(result.stories);
-      rememberStories(mod.id, result.stories);
+    const boundHere = !!result.stories?.some((story) => story.id === mod.id);
+    if (boundHere) {
+      setSaved({
+        storyKey: result.storyKey,
+        story: result.story,
+        criteria: result.acceptanceCriteria,
+        testData: result.testData,
+      });
     }
-    setFileNames(names);
-    rememberFileNames(mod.id, names);
+    if (result.stories?.length) {
+      const previous = imported ?? [];
+      // Drop rows from files we just re-uploaded, then append the new ones (dedupe by story key).
+      const kept = previous.filter((story) => !names.some((name) => storyFromFile(story, name)));
+      const merged = [...kept];
+      for (const story of result.stories) {
+        const key = story.storyKey.trim().toLowerCase();
+        const at = key ? merged.findIndex((item) => item.storyKey.trim().toLowerCase() === key) : -1;
+        if (at >= 0) merged[at] = story;
+        else merged.push(story);
+      }
+      setImported(merged);
+      rememberStories(mod.id, merged);
+    }
+    const nextNames = [...fileNames];
+    for (const name of names) {
+      if (!nextNames.includes(name)) nextNames.push(name);
+    }
+    setFileNames(nextNames);
+    rememberFileNames(mod.id, nextNames);
     setSheet({ busy: false, ok: true, msg: result.message });
-    setTab("upload");
+    setTab("story");
     router.refresh();
+  }
+
+  function removeUploadedFile(fileName: string) {
+    const nextNames = fileNames.filter((name) => name !== fileName);
+    const current = imported ?? savedStory;
+    const removed = current.filter((story) => storyFromFile(story, fileName));
+    const kept = current.filter((story) => !storyFromFile(story, fileName));
+    const clearedThisModule = removed.some((story) => story.id === mod.id);
+    setFileNames(nextNames);
+    rememberFileNames(mod.id, nextNames);
+    if (kept.length) {
+      setImported(kept);
+      rememberStories(mod.id, kept);
+    } else {
+      setImported(null);
+      rememberStories(mod.id, []);
+    }
+    if (clearedThisModule) {
+      setSaved((prev) => ({ storyKey: "", story: "", criteria: "", testData: prev.testData }));
+      setTouched({ storyKey: false, story: false, criteria: false, testData: false });
+      void clearModuleStory(mod.id).then(() => router.refresh());
+    }
+    setSheet({ busy: false, ok: true, msg: nextNames.length ? `Removed ${fileName}.` : "Removed the uploaded story file." });
   }
 
   function scheduleRead(link: string) {
@@ -329,8 +380,7 @@ export function InputsForm({
   const appSet = [builds.android.id, builds.ios.id, mod.webUrl, mod.figmaUrl].filter(Boolean).length;
   const status: Record<SubTab, string> = {
     app: `${appSet}/4`,
-    upload: saved.story || saved.criteria ? "✓" : "",
-    type: "",
+    story: saved.story || saved.criteria || fileNames.length > 0 ? "✓" : "",
     api: specText.trim() ? "✓" : "",
     path: mod.targetPath ? "✓" : "",
   };
@@ -342,7 +392,7 @@ export function InputsForm({
   const shown = visibleStories(imported ?? savedStory, mod.id, saved)
     .map((item) => ({ item, presented: presentStory(item) }))
     .filter((entry) => entry.presented.cards.length > 0);
-  const showSave = tab !== "upload" || shown.length > 0;
+  const showSave = true;
   const panel = (t: SubTab) => ({ hidden: tab !== t, role: "tabpanel" as const, id: `inputs-${t}`, className: "grid gap-4" });
   const groups = groupCatalog(catalog);
   const pickedSet = new Set(picked);
@@ -478,11 +528,38 @@ export function InputsForm({
             <legend className="label px-1">Web app</legend>
             <label className="grid gap-1 text-sm">
               Start URL (staging or QA only)
-              <input id="webUrl" name="webUrl" defaultValue={mod.webUrl} className="field" placeholder="https://qa.example.com/login" />
+              <input
+                id="webUrl"
+                name="webUrl"
+                value={webUrl}
+                onChange={(e) => setWebUrl(e.target.value)}
+                className="field"
+                placeholder="https://qa.example.com/login"
+              />
             </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn h-8 px-2.5 text-[12.5px]"
+                onClick={() => {
+                  const typed = (document.getElementById("figmaUrl") as HTMLInputElement | null)?.value?.trim();
+                  if (!(typed || mod.figmaUrl.trim())) {
+                    window.alert("Add a Figma link in App & design first.");
+                    return;
+                  }
+                  setWebUrl(`${window.location.origin}${figmaStubBasePath(mod.id)}`);
+                }}
+              >
+                Use Figma stub
+              </button>
+              {isFigmaStubUrl(webUrl) && (
+                <span className="text-xs text-ok">Stub on — web design builds pages from Figma text</span>
+              )}
+            </div>
             <p className="text-xs text-muted">
-              The web agent opens this page in Chromium, follows links on the same site and tests the forms it finds. It never
-              presses log out, delete, pay, register or sign up.
+              Use a real staging URL when you have one. <b>Use Figma stub</b> serves throwaway pages from this module&apos;s
+              Figma desktop frames (any project — no checked-in copy file). Leave the URL empty and keep a Figma link to
+              use the stub automatically on web design compare.
             </p>
           </fieldset>
           <fieldset className="grid gap-3 card p-4">
@@ -505,7 +582,7 @@ export function InputsForm({
         </div>
       </div>
 
-      <div {...panel("upload")}>
+      <div {...panel("story")}>
         <section className="card grid gap-3 p-5">
           <div>
             <h2 className="text-[15px] font-semibold">Upload a story</h2>
@@ -528,8 +605,17 @@ export function InputsForm({
           {fileNames.length > 0 && (
             <ul className="grid gap-1">
               {fileNames.map((name, index) => (
-                <li key={`${index}:${name}`} className="text-sm">
-                  {name}
+                <li key={`${index}:${name}`} className="flex items-center gap-2 text-sm">
+                  <span className="min-w-0 flex-1 truncate">{name}</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost grid size-7 shrink-0 place-items-center px-0 text-[13px] text-muted hover:text-blocker"
+                    aria-label={`Remove ${name}`}
+                    title="Remove this story file"
+                    onClick={() => removeUploadedFile(name)}
+                  >
+                    ✕
+                  </button>
                 </li>
               ))}
             </ul>
@@ -553,15 +639,17 @@ export function InputsForm({
                 ))}
               </section>
             ))}
-            <p className="-mt-4 px-1 text-xs text-muted">The boxes on Story & test data stay empty until you type in them.</p>
+            <p className="-mt-4 px-1 text-xs text-muted">The boxes below stay empty until you type in them.</p>
           </div>
         )}
-      </div>
 
-      <div {...panel("type")}>
+        <p className="select-none py-1 text-center font-mono text-[13px] tracking-wide text-muted" aria-hidden="true">
+          ------or-----
+        </p>
+
         <fieldset className="grid gap-4 card p-5">
           <div>
-            <h2 className="text-[15px] font-semibold">User story</h2>
+            <h2 className="text-[15px] font-semibold">Type the story</h2>
             <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted">
               Optional. These boxes start empty. Type here only if you want to enter the story yourself. Saving replaces the part you typed.
             </p>
@@ -627,7 +715,7 @@ export function InputsForm({
               />
             </label>
             <p className="text-xs text-muted">
-              Optional. Paste a Jira story link. The story shows on Upload story. These boxes stay empty.
+              Optional. Paste a Jira story link. The story appears above. These boxes stay empty.
               {jira.msg && (
                 <span role="status" className={`ml-2 font-medium ${jira.ok === false ? "text-blocker" : jira.ok ? "text-ok" : "text-muted"}`}>
                   {jira.msg}
@@ -763,7 +851,7 @@ export function InputsForm({
             </section>
           )}
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="grid gap-1 text-sm">
+            <label className="grid gap-1 text-sm sm:col-span-2">
               Base URL (staging only)
               <input
                 id="apiBaseUrl"
@@ -774,7 +862,7 @@ export function InputsForm({
                 placeholder="https://staging.example.com/api"
               />
             </label>
-            <label className="grid gap-1 text-sm sm:col-span-2">
+            <label className="grid gap-1 text-sm">
               Auth headers (optional, one per line)
               <textarea
                 id="apiAuthHeader"
@@ -787,7 +875,24 @@ export function InputsForm({
                 spellCheck={false}
               />
             </label>
+            <label className="grid gap-1 text-sm">
+              Extra params (optional, one per line)
+              <textarea
+                id="apiParams"
+                name="apiParams"
+                defaultValue={mod.apiParams}
+                rows={6}
+                className="field font-mono text-xs"
+                placeholder={"logDate: 2026-12-15\nuserId: 6af29f1667d5a4f67fb377e3"}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
           </div>
+          <p className="text-xs text-muted">
+            Extra params fill body or query fields the spec leaves empty (for example <code>logDate</code>). Use{" "}
+            <code>name: value</code> lines — not headers.
+          </p>
           <textarea id="apiSpec" name="apiSpec" value={specText} readOnly className="sr-only" />
           <p className="text-xs text-muted">
             Use a staging environment and test credentials only. The API agent sends real requests to this URL.
