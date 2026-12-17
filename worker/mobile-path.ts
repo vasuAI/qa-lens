@@ -850,7 +850,7 @@ function findSectionHeader(nodes: UiNode[], text: string): UiNode | undefined {
 }
 
 /** Soft scroll the content area (screenshot pixels) to reveal off-screen labels/sections. */
-async function scrollContent(c: PathCtx, nodes: UiNode[], dir: "up" | "down" = "up") {
+export async function scrollContent(c: PathCtx, nodes: UiNode[], dir: "up" | "down" = "up") {
   const maxX = Math.max(1, ...nodes.map((n) => n.bounds[2]));
   const maxY = Math.max(1, ...nodes.map((n) => n.bounds[3]));
   const x = Math.round(maxX / 2);

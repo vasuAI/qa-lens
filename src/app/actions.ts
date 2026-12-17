@@ -16,7 +16,7 @@ import {
   type SectionApi,
 } from "@/lib/api-collection";
 import { parseSpec } from "@/lib/openapi";
-import { hasLoginCredentials, parsePath, pathNeedsTestAccount, serializeStoryBundle } from "@/lib/flow";
+import { hasLoginCredentials, parsePath, parseStoryBundle, pathNeedsTestAccount, serializeStoryBundle, type BundledStory } from "@/lib/flow";
 import { rm } from "node:fs/promises";
 import { apkPath, runDir } from "@/lib/storage";
 import { iosAppDir } from "@/lib/ios";
@@ -635,12 +635,17 @@ export async function importStoryFiles(moduleId: string, fd: FormData): Promise<
         sourceFile: sourceFiles[i],
       };
     }
-    const bundled = listed.filter(Boolean).map((story) => ({
+    // Add to the stories already uploaded on this module (a later upload must not drop an earlier one).
+    const sameStory = (a: BundledStory, b: BundledStory) =>
+      (!!a.storyKey && a.storyKey.toLowerCase() === (b.storyKey ?? "").toLowerCase()) ||
+      `${a.story}\n${a.acceptanceCriteria}`.trim() === `${b.story}\n${b.acceptanceCriteria}`.trim();
+    const fresh: BundledStory[] = listed.filter(Boolean).map((story) => ({
       name: story.name,
       storyKey: story.storyKey,
       story: story.story,
       acceptanceCriteria: story.acceptanceCriteria,
     }));
+    const bundled = [...parseStoryBundle(mod.storyBundle).filter((old) => !fresh.some((item) => sameStory(old, item))), ...fresh];
     if (bundled.length) {
       await db.module.update({
         where: { id: mod.id },
@@ -684,18 +689,29 @@ function shouldBindToModule(
   return false;
 }
 
-/** Clears the story text on this module after its upload file is removed (keeps test data). */
-export async function clearModuleStory(moduleId: string): Promise<{ ok: boolean; message: string }> {
+/**
+ * After an upload file is removed: the run reads exactly the stories still listed on the page.
+ * `clearOwn` also empties this module's own story text (its file was the one removed). Test data stays.
+ */
+export async function keepModuleStories(
+  moduleId: string,
+  kept: BundledStory[],
+  clearOwn: boolean,
+): Promise<{ ok: boolean; message: string }> {
   const denied = await notQa();
   if (denied) return { ok: false, message: denied.message };
   const mod = await db.module.findUnique({ where: { id: moduleId }, select: { id: true } });
   if (!mod) return { ok: false, message: "That module no longer exists." };
+  const bundle = kept.filter((story) => story.story.trim() || story.acceptanceCriteria.trim());
   await db.module.update({
     where: { id: moduleId },
-    data: { storyKey: null, story: "", acceptanceCriteria: "", storyBundle: "" },
+    data: {
+      ...(clearOwn ? { storyKey: null, story: "", acceptanceCriteria: "" } : {}),
+      storyBundle: bundle.length ? serializeStoryBundle(bundle) : "",
+    },
   });
   revalidatePath(`/modules/${moduleId}`);
-  return { ok: true, message: "Cleared the story from this module." };
+  return { ok: true, message: bundle.length ? `${bundle.length} story file(s) left on this module.` : "Cleared the story from this module." };
 }
 
 export type JiraState = { ok: boolean; message: string } | null;

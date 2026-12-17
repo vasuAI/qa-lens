@@ -374,93 +374,249 @@ export function functionalProbeIntents(story: string, criteria: string): Functio
   }).slice(0, 24);
 }
 
-export type StoryAction = { kind: "see" | "tap" | "reach"; text: string; expect?: string; surface?: "app" | "web" };
+export type StoryAction = {
+  /**
+   * see: copy or a control is on screen. tap: press it (and land on `expect`). reach: get to a named place.
+   * visual: a colour, icon or border rule that needs eyes on the screenshot. range: how far a list or calendar
+   * may scroll (`max` units forward from the current one).
+   */
+  kind: "see" | "tap" | "reach" | "visual" | "range";
+  text: string;
+  expect?: string;
+  surface?: "app" | "web";
+  /** The top-level acceptance-criteria point the step sits under. */
+  section?: string;
+  /** The screen this point is about, when the story says so ("On the Logs screen …", lines under "Logs – navigates to …"). */
+  on?: string;
+  max?: number;
+};
 
 const cleanStoryTarget = (raw: string) =>
   raw
     .replace(/["“”]/g, "")
     .replace(/^(the|a|an)\s+/i, "")
-    .replace(/\s+(screen|option|button|link|cta|control)$/i, "")
+    .replace(/\s+(screen|option|button|link|cta|control|section|tab)$/i, "")
     .replace(/\s+page$/i, (suffix, _offset, full) => (full.trim().split(/\s+/).length > 2 ? "" : suffix))
     .replace(/[.:]+$/, "")
     .replace(/\s+/g, " ")
     .trim();
 
+/** "On Mobile:", "Web only:" at the start of a line. */
+const SURFACE_PREFIX = /^(?:on\s+)?(mobile(?:\s+app)?|app|ios|android|web)(?:\s+only)?\s*:\s*/i;
+/** "(Mobile only)", "(Mobile App)", "(Web)" inside a line. */
+const SURFACE_NOTE = /\(\s*(mobile|app|ios|android|web)(?:\s+(?:only|app))?\s*\)/i;
+/** A point another story owns. */
+const ELSEWHERE_LINE = /\b(?:separate|another|different|other)\s+(?:story|ticket)\b|\bout of scope\b/i;
+/** Requirement prose ("The calendar opens with", "Days are shown with …"), not copy on the screen. */
+const STORY_PROSE =
+  /\b(allows?|opens?|shows?|shown|displays?|displayed|depends?|represents?|calculated|changes?|arrives?|becomes?|in view|move|scroll(?:s|ing)?|confirms?|estimated|assumed|handled|covered|appears?|starts?|up to|such as|if applicable|is|are|was|will|can|cannot|only|tappable|clickable|selected)\b/i;
+/** A time span the story talks about ("current month", "future months"), not a label. */
+const TIME_SPAN = /\b(current|future|previous|past|next|upcoming)\s+(months?|weeks?|years?|dates?|days?)\b/i;
+/** Section words that name a part of the story rather than text in the app. */
+const HEADING_WORD = /\b(section|navigation|behaviou?r|rules?|state|indicators?|header|overview|general|details?)$/i;
+/** Look and feel the run cannot read from text. */
+const VISUAL_WORD =
+  /\b(colou?rs?|icons?|borders?|dotted|dashed|solid|thumbnails?|images?|bold|fonts?|highlight(?:ed)?|red|green|purple|blue|yellow|orange|pink|grey|gray)\b/i;
+
+/** Lines that start a condition or a rule ("After four cards:", "When the user taps …"). */
+const LEAD_PROSE = /^(after|before|until|once|when|whenever|if|while|by default|each|every)\b/i;
+/** Part of each item ("Content title"), described rather than printed. */
+const ITEM_PART = /\b(title|subtitle|description|category|thumbnail)s?\b/i;
+/** A heading such as "Forgot Password:" that names a control, not a rule or a section. */
+const isTopic = (topic: string) =>
+  looksLikeUiLabel(topic) && !HEADING_WORD.test(topic) && !STORY_PROSE.test(topic) && !TIME_SPAN.test(topic) && !LEAD_PROSE.test(topic);
+
+const surfaceOf = (word: string | undefined): "app" | "web" | undefined =>
+  !word ? undefined : /web/i.test(word) ? "web" : "app";
+
+/** A short line that names something on screen (copy, a control, an icon), not prose or a heading. */
+function screenCopyLine(plain: string) {
+  if (/:\s*$/.test(plain)) return null; // "Year:", "Display Rules:" head a list
+  if (LEAD_PROSE.test(plain)) return null;
+  const label = plain.replace(SURFACE_NOTE, "").replace(/[:.]+$/, "").replace(/\s+/g, " ").trim();
+  if (/\s[–—-]\s/.test(label)) return null; // "Home Screen – Header & Navigation"
+  if (HEADING_WORD.test(label) || STORY_PROSE.test(label) || TIME_SPAN.test(label)) return null;
+  return looksLikeUiLabel(label) ? label : null;
+}
+
 /**
  * Ordered steps written in the stories: see this, tap that, then land on the named screen.
  * Used only when Setup has no Screen path. An explicit path still wins.
+ * Generic wording rules only (no app or screen names): taps and where they lead, "X – navigates to Y",
+ * "Back button … to return to Y", "Title: …", placeholders such as <User First Name> or "in X days",
+ * colour / icon rules, and how far a list may scroll ("up to 6 months").
  */
 export function extractStoryActions(story: string, criteria: string): StoryAction[] {
   const actions: StoryAction[] = [];
   const seen = new Set<string>();
+  let section = "";
   const push = (action: StoryAction) => {
-    const text = cleanStoryTarget(action.text);
+    const text = action.kind === "visual" ? action.text.replace(/\s+/g, " ").trim() : cleanStoryTarget(action.text);
     const expect = action.expect ? cleanStoryTarget(action.expect) : undefined;
-    if (text.length < 3 || text.length > 48) return;
+    if (text.length < 3 || text.length > (action.kind === "visual" ? 110 : 48)) return;
     if (/^(acceptance criteria|pre condition|business logics?|error & validations?|for app|for web)$/i.test(text)) return;
     const key = `${action.kind}:${text.toLowerCase()}:${(expect ?? "").toLowerCase()}:${action.surface ?? ""}`;
     if (seen.has(key)) return;
     seen.add(key);
-    actions.push({ kind: action.kind, text, ...(expect ? { expect } : {}), ...(action.surface ? { surface: action.surface } : {}) });
+    actions.push({
+      kind: action.kind,
+      text,
+      ...(expect ? { expect } : {}),
+      ...(action.surface ? { surface: action.surface } : {}),
+      ...(section ? { section } : {}),
+      ...(lineOn ? { on: lineOn } : {}),
+      ...(action.max ? { max: action.max } : {}),
+    });
+  };
+  const destOf = (line: string) => {
+    const dest = line.match(
+      /\b(?:redirected|redirects|taken|navigat(?:e|ed|es)|go(?:es)?|opens?|(?:takes?|brings?|sends?|returns?|lands?)(?:\s+(?:the\s+)?(?:user|you|them))?)\s+(?:the\s+(?:user|you)\s+)?(?:back\s+)?(?:to|on)\s+(?:the\s+)?["“]?([^"”.,]{2,48})/i,
+    );
+    return dest?.[1]?.split(/\s+(?:with|and)\s+|\s+in\s+(?:a|an|the)\s+/i)[0]?.trim();
   };
 
   let lastTap = -1;
+  let tapIndent = -1;
+  /** A screen a tap opened; lines indented under that tap are about it. */
+  let navScreen: { name: string; indent: number } | null = null;
+  let lineOn = "";
   let lastLabel = "";
   let surface: "app" | "web" | undefined;
   for (const line of `${story}\n${criteria}`.split(/\n+/)) {
     const plain = plainLineSafe(line);
     if (!plain) continue;
-    if (/^for app$/i.test(plain.replace(/[:.]+$/, ""))) {
+    const indent = line.match(/^\s*/)?.[0].length ?? 0;
+    const head = plain.replace(/[:.]+$/, "");
+    if (/^for app$/i.test(head)) {
       surface = "app";
       continue;
     }
-    if (/^for web$/i.test(plain.replace(/[:.]+$/, ""))) {
+    if (/^for web$/i.test(head)) {
       surface = "web";
       continue;
     }
-    if (/^(error & validations?|business logics?|acceptance criteria|preconditions?)$/i.test(plain.replace(/[:.]+$/, ""))) surface = undefined;
-    const tap = plain.match(
-      /\b(?:by\s+)?(?:tapping|tap|clicking|click|pressing|press|selecting|select)\s+(?:on\s+)?(?:the\s+)?["“]([^"”]{2,48})["”]/i,
-    ) ?? plain.match(
-      /\b(?:by\s+)?(?:tapping|tap|clicking|click|pressing|press|selecting|select)\s+(?:on\s+)?(?:the\s+)?(it|this option|this|that|[A-Za-z][A-Za-z0-9 /&'-]{1,40}?)(?=\s*(?:option|button|link)?\s*[,.]|$)/i,
+    if (STORY_SECTION.test(head)) {
+      surface = undefined;
+      section = "";
+      continue;
+    }
+    // A top-level bullet ("• Calendar View – General Behaviour") starts a new part of the story.
+    if (indent === 0 && /^\s*[-*•]/.test(line)) section = head.slice(0, 60);
+    if (tapIndent >= 0 && indent <= tapIndent) tapIndent = -1;
+    if (navScreen && indent <= navScreen.indent) navScreen = null;
+    // "On the Logs screen, …", "The Logs screen shows …": this line is about that screen.
+    const named = plain.match(/\b(?:[Oo]n|[Ii]n|[Ff]rom)\s+the\s+["“]?([A-Z][\w &/-]{1,30}?)["”]?\s+(?:screen|page)\b/)?.[1]
+      ?? plain.match(/^(?:the\s+)?["“]?([A-Z][\w &/-]{1,30}?)["”]?\s+(?:screen|page)\s+(?:shows?|displays?|has|contains|lists|includes)\b/i)?.[1];
+    lineOn = named ? cleanStoryTarget(named) : navScreen?.name ?? "";
+    if (ELSEWHERE_LINE.test(plain)) continue;
+    const prefix = plain.match(SURFACE_PREFIX);
+    const body = prefix ? plain.slice(prefix[0].length) : plain;
+    const lineSurface = surfaceOf(prefix?.[1]) ?? surfaceOf(plain.match(SURFACE_NOTE)?.[1]) ?? surface;
+
+    // How far a list or calendar may go: "Future months (up to 6 months)".
+    const span = plain.match(/\bup to\s+(\d{1,2})\s+(month|week|year|day)s?\b/i);
+    if (span) push({ kind: "range", text: span[2].toLowerCase(), max: Number(span[1]), ...(lineSurface ? { surface: lineSurface } : {}) });
+
+    const tap = body.match(
+      /\b(?:by\s+)?(?:tapping|taps?|clicking|clicks?|pressing|press(?:es)?|selecting|selects?)\s+(?:on\s+)?(?:the\s+)?["“]([^"”]{2,48})["”]/i,
+    ) ?? body.match(/\b(?:tapping|taps?|clicking|clicks?|pressing|press(?:es)?|selecting|selects?)\s+(?:on\s+)?(it|this|that)\b/i)
+      ?? body.match(
+      /\b(?:by\s+)?(?:tapping|taps?|clicking|clicks?|pressing|press(?:es)?|selecting|selects?)\s+(?:on\s+)?(?:the\s+)?(it|this option|this|that|[A-Za-z][A-Za-z0-9 /&'-]{1,40}?)(?=\s*(?:option|button|link)?\s*[,.:]|$)/i,
     );
-    const dest = plain.match(
-      /\b(?:redirected|redirects|taken|navigat(?:e|ed|es)|go(?:es)?|opens?|(?:takes?|brings?|sends?|returns?|lands?)(?:\s+(?:the\s+)?(?:user|you|them))?)\s+(?:back\s+)?(?:to|on)\s+(?:the\s+)?["“]?([^"”.,]{2,48})/i,
-    );
-    const destName = dest?.[1]?.split(/\s+(?:with|and)\s+/i)[0]?.trim();
+    const destName = destOf(body);
     if (tap) {
       const raw = tap[1].trim();
-      const heading = plain.split(/[:.]/)[0]?.trim() ?? "";
+      const lead = body.split(/[:.]/)[0]?.trim() ?? "";
       const pronoun = /^(it|this|that|this option)$/i.test(raw);
-      const text = pronoun ? (looksLikeUiLabel(heading) ? heading : lastLabel) : raw;
+      const text = pronoun ? (looksLikeUiLabel(lead) ? lead : lastLabel) : raw;
       if (text) {
-        push({ kind: "tap", text, ...(destName ? { expect: destName } : {}), ...(surface ? { surface } : {}) });
+        push({ kind: "tap", text, ...(destName ? { expect: destName } : {}), ...(lineSurface ? { surface: lineSurface } : {}) });
         lastTap = actions.length - 1;
+        tapIndent = indent;
+        if (destName) navScreen = { name: cleanStoryTarget(destName), indent };
       }
       continue;
     }
-    if (dest) {
-      // Only a redirect line continues the previous tap. "Go to Website URL" is its own destination.
-      if (lastTap >= 0 && !actions[lastTap].expect && /\bredirect/i.test(plain) && destName) actions[lastTap].expect = cleanStoryTarget(destName);
-      else if (destName) push({ kind: "reach", text: destName, ...(surface ? { surface } : {}) });
+    // "Back button (Mobile only) to return to Home."
+    const back = body.match(
+      /^(?:the\s+)?([A-Za-z][\w ]{1,30}?)\s+(?:button|icon|link|arrow)\b[^.]*?\bto\s+(?:return|go back|navigate|go|get back)\s+(?:back\s+)?to\s+(?:the\s+)?["“]?([A-Za-z][\w ]{1,30}?)["”]?(?:\s+(?:screen|page))?\.?$/i,
+    );
+    if (back) {
+      push({ kind: "tap", text: back[1], expect: back[2], ...(lineSurface ? { surface: lineSurface } : {}) });
       continue;
+    }
+    // "Logs – navigates to the Logs screen", "Home – selected by default".
+    const dash = body.match(/^["“]?([^–—"”:]{2,30}?)["”]?\s+[–—-]\s+(.+)$/);
+    if (dash) {
+      const where = destOf(dash[2]);
+      if (where) {
+        push({ kind: "tap", text: dash[1], expect: where, ...(lineSurface ? { surface: lineSurface } : {}) });
+        navScreen = { name: cleanStoryTarget(where), indent };
+      }
+      else if (/\b(selected|default|active|highlighted|visible|shown)\b/i.test(dash[2])) push({ kind: "see", text: dash[1], ...(lineSurface ? { surface: lineSurface } : {}) });
+      continue;
+    }
+    if (destName) {
+      const underTap = lastTap >= 0 && !actions[lastTap].expect && (tapIndent >= 0 || /\bredirect/i.test(plain));
+      // A web-only outcome under a tap ("On Web: opens … in a modal") is not where the app lands.
+      if (underTap && lineSurface !== "web" && actions[lastTap].surface !== "web") {
+        actions[lastTap].expect = cleanStoryTarget(destName);
+        navScreen = { name: cleanStoryTarget(destName), indent: tapIndent };
+      }
+      else if (!underTap) push({ kind: "reach", text: destName, ...(lineSurface ? { surface: lineSurface } : {}) });
+      continue;
+    }
+    // "Welcome text: Hi, <User First Name>", "Colour & Icon: Red with blood drop icon".
+    const kv = body.match(/^([A-Za-z][A-Za-z &/]{1,28}):\s*([^"“”].*)$/);
+    if (kv) {
+      if (VISUAL_WORD.test(kv[1])) {
+        push({ kind: "visual", text: `${lastLabel ? `${lastLabel}: ` : ""}${kv[2].replace(/\.$/, "")}`, ...(lineSurface ? { surface: lineSurface } : {}) });
+        continue;
+      }
+      if (/\b(text|title|label|heading|copy|caption|placeholder|greeting|name)\b/i.test(kv[1])) {
+        push({ kind: "see", text: kv[2].replace(/\.$/, ""), ...(lineSurface ? { surface: lineSurface } : {}) });
+        continue;
+      }
     }
     for (const match of plain.matchAll(/["“]([^"”]{3,48})["”]/g)) {
       // A quoted message ("error … "X"", "toast "Y"") is checked by the validation / journey checks, not as screen copy.
       const before = plain.slice(0, match.index ?? 0);
       if (/\b(toast|message|snackbar|stating|states|says|error|alert)\s*(?:as|of|like)?\s*:?\s*$/i.test(before)) continue;
-      if (!/\b(required|invalid|must be|credentials|internet|success)\b/i.test(match[1])) push({ kind: "see", text: match[1], ...(surface ? { surface } : {}) });
+      if (!/\b(required|invalid|must be|credentials|internet|success)\b/i.test(match[1])) {
+        push({ kind: "see", text: match[1], ...(lineSurface ? { surface: lineSurface } : {}) });
+        lastLabel = match[1];
+      }
     }
-    const label = plain.replace(/[:.]+$/, "").trim();
+    if (/["“]/.test(plain)) continue;
+    const label = head.trim();
     if (/^(preconditions?|acceptance criteria|placeholder text|ctas?|story|email|phone number|password|error & validations?|business logics?|for app|for web)$/i.test(label)) {
       continue;
     }
-    if (looksLikeUiLabel(label)) {
-      push({ kind: "see", text: label, ...(surface ? { surface } : {}) });
-      lastLabel = label;
+    // "Forgot Password:" heads the lines about that control; "By tapping on it" below means it.
+    if (/:\s*$/.test(body)) {
+      const topic = body.replace(SURFACE_NOTE, "").replace(/[:\s]+$/, "").trim();
+      if (isTopic(topic)) {
+        lastLabel = topic;
+        // One generic word ("Year:", "Password:") is a topic; a longer name is a control the screen shows.
+        if (topic.split(/\s+/).length > 1 || /\?$/.test(topic)) push({ kind: "see", text: topic, ...(lineSurface ? { surface: lineSurface } : {}) });
+      }
+      continue;
     }
+    const copy = screenCopyLine(body);
+    // "Content title", "Content thumbnail/image": a part of each item, not words the app prints.
+    if (copy && (ITEM_PART.test(copy) || (VISUAL_WORD.test(copy) && !/\bicons?$/i.test(copy)))) {
+      push({ kind: "visual", text: copy, ...(lineSurface ? { surface: lineSurface } : {}) });
+      continue;
+    }
+    if (copy) {
+      push({ kind: "see", text: copy, ...(lineSurface ? { surface: lineSurface } : {}) });
+      lastLabel = copy;
+      continue;
+    }
+    // Look and feel that needs the screenshot: "Days are shown with dotted borders."
+    if (VISUAL_WORD.test(body) && !/:\s*$/.test(body)) push({ kind: "visual", text: body.replace(/\.$/, ""), ...(lineSurface ? { surface: lineSurface } : {}) });
   }
-  return actions.slice(0, 24);
+  return actions.slice(0, 60);
 }
 
 /** Drop section headings, journey-owned taps, and error sentences so a run follows real extra controls. */
@@ -566,11 +722,80 @@ export type InferredJourney = "login" | "logout" | "login-logout" | "forgot-pass
  * Minimum journeys implied by story headings and wording.
  * Used only when Setup has no Screen path. An explicit path still wins.
  */
+export type SubjectKind = "login" | "logout" | "login-logout" | "forgot-password" | "screen";
+
+/** What a story title is about: an auth flow, or a screen / feature ("Home", "My Profile"). */
+export function subjectKind(subject: string): SubjectKind {
+  const login = /\b(log ?in|sign ?in)\b/i.test(subject);
+  const logout = /\b(log ?out|sign ?out)\b/i.test(subject);
+  if (login && logout) return "login-logout";
+  if (/\b(forgot|reset)\s+password\b/i.test(subject)) return "forgot-password";
+  if (logout) return "logout";
+  if (login) return "login";
+  return "screen";
+}
+
+const isTitleLine = (line: string) =>
+  line.length >= 2 && line.length <= 48 && line.split(/\s+/).length <= 6 && !/[.!?:]$/.test(line) && !/^(as an?|given|when|then|i)\b/i.test(line);
+
+/**
+ * The main subject of each story: its title line (the heading above "As a …"), else what "I want …" names.
+ * A run tests the subject end to end; other screens a story mentions are only opened to check navigation.
+ */
+export function storySubjects(story: string): string[] {
+  const lines = story.split(/\n/).map((line) => plainLineSafe(line).replace(/^#+\s*/, ""));
+  const out: string[] = [];
+  const add = (subject: string) => {
+    const clean = subject.replace(/\s+(screen|page)$/i, "").trim();
+    if (clean && !out.some((item) => item.toLowerCase() === clean.toLowerCase())) out.push(clean);
+  };
+  const fromWant = (line: string) => {
+    const want = line.match(/\bI\s+want\b(.*)$/i)?.[1] ?? "";
+    if (/\b(log ?out|sign ?out)\b/i.test(want)) return "Logout";
+    if (/\b(log ?in|sign ?in)\b/i.test(want)) return "Login";
+    return want.match(/\bthe\s+([A-Z][\w &/-]{1,30}?)\s+(?:screen|page|section|tab)\b/)?.[1] ?? "";
+  };
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^as an?\b/i.test(lines[i])) continue;
+    let title = "";
+    for (let j = i - 1; j >= 0 && j >= i - 5; j--) {
+      const line = lines[j];
+      if (!line || STORY_SECTION.test(line.replace(/[:.]+$/, "")) || TICKET_KEY.test(line)) continue;
+      if (isTitleLine(line)) title = line;
+      break;
+    }
+    add(title || fromWant(lines[i]));
+  }
+  if (!out.length) {
+    const first = lines.find((line) => line && !STORY_SECTION.test(line.replace(/[:.]+$/, "")) && !TICKET_KEY.test(line));
+    if (first && isTitleLine(first)) add(first);
+  }
+  return out;
+}
+
+/**
+ * Which auth journeys a story asks for: its subject ("Logout" story → logout), plus a login or logout the
+ * acceptance criteria actually perform (a tap on Log in / Log out). Naming a screen ("redirected to the Login
+ * screen") is not a journey. Stories with no title and no steps fall back to the words they use.
+ */
 export function inferStoryJourneys(story: string, criteria: string): InferredJourney[] {
   const text = `${story}\n${criteria}`;
-  const login = /\b(log\s*in|sign\s*in|login)\b/i.test(text);
-  const logout = /\b(log\s*out|sign\s*out|logout)\b/i.test(text);
-  const forgot = /\b(forgot[- ]password|reset(?:\s+your)?\s+password)\b/i.test(text);
+  const kinds = storySubjects(story).map(subjectKind);
+  const tapActions = extractStoryActions(story, criteria).filter((action) => action.kind === "tap" && action.surface !== "web");
+  const taps = tapActions.map((action) => action.text);
+  // Outside a Login story, a login journey runs only when the story says where a login leads
+  // ("tap Login with valid details → Home"). "Tap Login with no data → error" is a validation check, not a journey.
+  let login =
+    kinds.includes("login") ||
+    kinds.includes("login-logout") ||
+    tapActions.some((action) => /^(log ?in|sign ?in)$/i.test(action.text) && (!kinds.length || !!action.expect));
+  let logout = kinds.includes("logout") || kinds.includes("login-logout") || taps.some((tap) => /^(log ?out|sign ?out)$/i.test(tap));
+  let forgot = kinds.includes("forgot-password") || taps.some((tap) => /^(forgot|reset) password\??$/i.test(tap));
+  if (!kinds.length && !taps.length) {
+    login = /\b(log\s*in|sign\s*in|login)\b/i.test(text);
+    logout = /\b(log\s*out|sign\s*out|logout)\b/i.test(text);
+    forgot = /\b(forgot[- ]password|reset(?:\s+your)?\s+password)\b/i.test(text);
+  }
   const journeys: InferredJourney[] = [];
   // Forgot password stays on the login wall, so run it before a journey that signs in.
   if (forgot) journeys.push("forgot-password");
@@ -631,6 +856,10 @@ export type JourneyExpect = {
 
 export type StoryPlan = {
   expect: JourneyExpect;
+  /** Story titles: what the run tests end to end. */
+  subjects: string[];
+  /** Subjects that are screens or features (not login / logout flows). */
+  subjectScreens: string[];
   /** Short labels the web page should show (lines under "For App" left out). */
   webUiLabels: string[];
   journeys: InferredJourney[];
@@ -727,6 +956,7 @@ export function screenLabelsToCheck(plan: StoryPlan, surface: "app" | "web") {
  */
 export function storyLabelRoughlyVisible(haystack: string, label: string) {
   if (storyLabelVisible(haystack, label)) return true;
+  if (storySlotPattern(label)) return false;
   const words = label.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter((w) => w.length > 2 && !/^(the|and|for|you|your|with)$/.test(w));
   const text = ` ${haystack.toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
   return words.length > 0 && words.every((w) => text.includes(` ${w} `) || text.includes(` ${w}s `));
@@ -741,12 +971,18 @@ export function buildStoryPlan(story: string, criteria: string): StoryPlan {
   const add = (check: StoryCheck) => {
     if (!checks.includes(check)) checks.push(check);
   };
-  const login = journeys.includes("login") || journeys.includes("login-logout");
+  const subjectKinds = storySubjects(story).map(subjectKind);
+  // Login is the subject: its screen gets every check. Login named by another story (e.g. "after logout,
+  // tap Login with no data …"): only the checks that story spells out run.
+  const loginSubject = !subjectKinds.length || subjectKinds.includes("login") || subjectKinds.includes("login-logout");
+  const loginTaps = extractStoryActions(story, criteria).some((action) => action.kind === "tap" && /^(log ?in|sign ?in)$/i.test(action.text));
+  const login = journeys.includes("login") || journeys.includes("login-logout") || loginTaps;
   const logout = journeys.includes("logout") || journeys.includes("login-logout");
-  if (login) {
+  if (login && loginSubject) {
     add("login-ui");
     add("password-toggle");
   }
+  if (login && !loginSubject && /\b(eye icon|show(?:s|n)? (?:the )?password|hide (?:the )?password|mask(?:ed)?)\b/i.test(text)) add("password-toggle");
   if (login && /\b(enabled once|both (?:the )?fields|correctly fill)/i.test(text)) add("login-button");
   if (login && /\b(clicked outside|click(?:ed)? outside|no data entered|is required)\b/i.test(text)) add("blur-required");
   if (login && /\b(phone number|valid phone)\b/i.test(text)) add("invalid-phone");
@@ -799,7 +1035,14 @@ export function buildStoryPlan(story: string, criteria: string): StoryPlan {
     if (/^(pre ?conditions?|error|errors? and|validations?|business|notes?|test data|out of scope|assumptions?)/.test(section)) continue;
     if (/\b(redirect|opens the)\b/i.test(line)) continue;
     for (const match of line.matchAll(/["“]([^"”]{3,48})["”]/g)) pushLabel(match[1], surface);
-    if (looksLikeUiLabel(head)) pushLabel(head, surface);
+    if (/["“]/.test(line) || ELSEWHERE_LINE.test(line)) continue;
+    const plainHere = plainLine(line);
+    const topic = /:\s*$/.test(plainHere) ? plainHere.replace(SURFACE_NOTE, "").replace(/[:\s]+$/, "").trim() : "";
+    const copy =
+      screenCopyLine(plainHere) ??
+      (topic.split(/\s+/).length > 1 && isTopic(topic) ? topic : null);
+    if (/\bto\s+(?:return|go back|get back|navigate)\b|\s[–—-]\s/i.test(plainHere)) continue;
+    if (copy && !VISUAL_WORD.test(copy) && !ITEM_PART.test(copy)) pushLabel(copy, surface);
   }
   const notMessage = (label: string) => !messages.some((message) => message.toLowerCase() === label.toLowerCase());
   const uiLabels = labels.filter((item) => item.surface !== "web").map((item) => item.label).filter(notMessage);
@@ -816,8 +1059,11 @@ export function buildStoryPlan(story: string, criteria: string): StoryPlan {
     unexercised.push("Incomplete web account setup needs a special account, so the normal test login does not cover it.");
   }
 
+  const subjects = storySubjects(story);
   return {
     expect: journeyExpectations(story, criteria),
+    subjects,
+    subjectScreens: subjects.filter((subject) => subjectKind(subject) === "screen"),
     journeys,
     checks,
     uiLabels: uiLabels.slice(0, 16),
@@ -831,7 +1077,29 @@ export function buildStoryPlan(story: string, criteria: string): StoryPlan {
 }
 
 /** Story copy can be split across nodes, and apps often say Log in where the story says Sign in. */
+/** "<User First Name>", "{name}" and a lone X or N ("in X days") stand for a value the app fills in. */
+const STORY_SLOT = /(<[^<>]{1,40}>|\{[^{}]{1,40}\})|(?<![\p{L}\p{N}])([XN])(?![\p{L}\p{N}])/u;
+
+/** A pattern for a story line with slots, or null when the line is plain copy. */
+export function storySlotPattern(label: string): RegExp | null {
+  if (!STORY_SLOT.test(label)) return null;
+  const pieces = label.split(new RegExp(STORY_SLOT.source, "gu")).filter((piece) => piece !== undefined && piece !== "");
+  const words = (piece: string) =>
+    piece
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean)
+      .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("[^\\p{L}\\p{N}]+");
+  const source = pieces
+    .map((piece) => (/^(<.*>|\{.*\})$/.test(piece) ? "[\\p{L}\\p{N}][\\p{L}\\p{N}.'-]*" : /^[XN]$/.test(piece) ? "\\d+" : words(piece)))
+    .filter(Boolean)
+    .join("[^\\p{L}\\p{N}]+");
+  return source ? new RegExp(`(?<![\\p{L}\\p{N}])${source}`, "iu") : null;
+}
+
 export function storyLabelVisible(haystack: string, label: string) {
+  const slots = storySlotPattern(label);
+  if (slots) return slots.test(haystack);
   const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const text = norm(haystack);
   const want = norm(label);

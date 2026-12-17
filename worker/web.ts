@@ -14,7 +14,7 @@ import type { Prisma, Severity } from "@prisma/client";
 import { db } from "../src/lib/db";
 import { runDir, runFileUrl } from "../src/lib/storage";
 import { aiMode } from "../src/lib/ai";
-import { actionableStorySteps, buildStoryPlan, screenLabelsToCheck, combineStoryCorpus, describeStep, extractStoryActions, keywordHits, parsePath, storyClaimOutcome, storyKeywords, type PathStep } from "../src/lib/flow";
+import { actionableStorySteps, buildStoryPlan, screenLabelsToCheck, combineStoryCorpus, describeStep, extractStoryActions, keywordHits, parsePath, storyClaimOutcome, storyKeywords, storySlotPattern, type PathStep } from "../src/lib/flow";
 import { honourRunControl, isRunStoppedError, RunStoppedError } from "./run-control";
 
 const MAX_PAGES = Number(process.env.WEB_MAX_PAGES) || 15;
@@ -876,7 +876,18 @@ export async function runWebAgent(
       await note("Story steps: following see, tap, and reach points from the uploaded stories");
       for (const [index, action] of storyActions.entries()) {
         const body = async () => (await page.locator("body").innerText().catch(() => "")) || "";
-        const has = (text: string, hay: string) => hay.toLowerCase().includes(text.toLowerCase());
+        const has = (text: string, hay: string) => {
+          const slots = storySlotPattern(text);
+          return slots ? slots.test(hay) : hay.toLowerCase().includes(text.toLowerCase());
+        };
+        if (action.kind === "visual") {
+          await result({ screen: "Story", title: `Story look: ${action.text}`.slice(0, 140), status: "SKIP", expected: action.text, actual: "Not readable from the page text (look, colour, icon or layout): check the screenshot" });
+          continue;
+        }
+        if (action.kind === "range") {
+          await result({ screen: "Story", title: `Story limit: up to ${action.max} ${action.text}s`, status: "SKIP", expected: `Up to ${action.max} ${action.text}s`, actual: "Scroll limits are checked in the app runs only" });
+          continue;
+        }
         if (action.kind === "see") {
           let text = await body();
           if (!has(action.text, text)) {

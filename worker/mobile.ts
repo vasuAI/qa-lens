@@ -169,7 +169,22 @@ export async function runMobileAgent(
     const storyPlan = pathSteps.length ? null : buildStoryPlan(storyText, criteriaText);
     const storyJourneys = storyPlan?.journeys ?? [];
     const storyActions = pathSteps.length ? [] : actionableStorySteps(extractStoryActions(storyText, criteriaText)).filter((action) => !storyPlan?.expect.dialogText.some((line) => line.toLowerCase() === action.text.toLowerCase())).filter((action) => action.surface !== "web");
-    const focusedStoryRun = !pathSteps.length && storyJourneys.length > 0;
+    // A story with journeys or steps is tested as written; the run does not wander the rest of the app.
+    // Every screen story in the run gets its subject tested (several uploaded stories run one after another).
+    const subjectScreens = (storyPlan?.subjectScreens ?? []).slice(0, 5);
+    const focusedStoryRun = !pathSteps.length && (storyJourneys.length > 0 || storyActions.length > 0 || subjectScreens.length > 0);
+    /** Login / logout stories stay on those flows; other stories may move between the screens they name. */
+    const authOnlyStory = storyJourneys.length > 0 && subjectScreens.length === 0;
+    if (!pathSteps.length && !storyText.trim() && !criteriaText.trim()) {
+      await note("This module has no story saved (Setup → Story is empty), so the run only explores the app. Upload the story on this module, then run again.");
+    } else if (corpus.titles.length === 1) {
+      await note(`Story in this run: ${corpus.titles[0]}`);
+    }
+    if (storyPlan?.subjects.length) {
+      await note(
+        `Story subject: ${storyPlan.subjects.join(", ")}. It is tested end to end; other screens the story names are only opened to check navigation.`,
+      );
+    }
     if (storyActions.length) await note(`Story steps to follow: ${storyActions.map((action) => action.kind === "tap" && action.expect ? `tap "${action.text}" → "${action.expect}"` : `${action.kind} "${action.text}"`).join("; ")}`);
     if (storyPlan) {
       await note(`No screen path. Stories imply journey checks: ${storyJourneys.join(", ") || "none"}`);
@@ -245,6 +260,62 @@ export async function runMobileAgent(
         await note(`${name}: ${sofar.length} result(s) saved so far`, { results: sofar as TestResult[] });
       }
     };
+    /** A story that starts logged in ("User is logged in") logs in first when the app is on a login screen. */
+    let storyLoginDone = false;
+    const startLoggedIn = async () => {
+      if (storyLoginDone) return;
+      storyLoginDone = true;
+      const needsLogin = /\b(?:is|are|be|being|stays?)\s+(?:logged|signed)[- ]in\b|\b(?:after|once)\s+(?:logging|signing)\s+in\b|\b(?:logged|signed)[- ]in\s+users?\b/i.test(`${storyText}\n${criteriaText}`);
+      if (!authOnlyStory && needsLogin) {
+        const onLogin = (await device.nodes()).some((n) => n.pkg === pkg && n.password);
+        if (onLogin) {
+          if (!hasLoginCredentials(mod.testData)) {
+            await note("The story starts logged in, but Test data has no email: / password: lines, so the steps run from the login screen");
+          } else {
+            const login = await loginHere(pctx);
+            await note(login.ok ? "Logged in with the test account: the story starts logged in" : `Could not log in first: ${login.why}`);
+            await sleep(2500);
+          }
+        }
+      }
+    };
+    /** The story's steps, from its subject screen. */
+    const walkStory = async () => {
+      await startLoggedIn();
+      if (subjectScreens.length) {
+        const reached = await runPath(pctx, [{ kind: "reach", text: subjectScreens[0] }]);
+        if (!reached.ok) await note(`Could not open the story subject "${subjectScreens[0]}" first: ${reached.why ?? "not found"}`);
+      }
+      return walkMobileStory({ ...pctx, dir, screenTitle, note: (line) => note(line) }, storyActions, {
+        stayLocal: authOnlyStory,
+        subjects: storyPlan?.subjects ?? [],
+      });
+    };
+    /**
+     * The subject screen gets the full screen and form checks (cards, toggles, search, fields), one level deep.
+     * Screens it links to are opened and closed again, not tested in depth.
+     */
+    const subjectSuite = async () => {
+      const screensHere: ScreenUnderTest[] = [];
+      const formsHere: FormScreen[] = [];
+      if (authOnlyStory) return { screens: screensHere, forms: formsHere };
+      await startLoggedIn();
+      for (const subject of subjectScreens) {
+        const steps = [{ kind: "reach" as const, text: subject }];
+        const reached = await runPath(pctx, steps);
+        const nodes = (await device.nodes()).filter((n) => n.pkg === pkg);
+        if (!reached.ok) {
+          await note(`Functional testing: could not open the story subject "${subject}": ${reached.why ?? "not found"}`);
+          continue;
+        }
+        const title = screenTitle(nodes);
+        const entry = { title, route: ["@path"], pathSteps: steps };
+        screensHere.push(entry);
+        if (nodes.some((n) => n.editable && !n.password)) formsHere.push(entry);
+        await note(`Functional testing: the story subject "${subject}" (screen "${title}") gets the full screen checks`);
+      }
+      return { screens: screensHere, forms: formsHere };
+    };
     const followPath = async () => {
       if (!pathSteps.length) return false;
       const r = await runPath(pctx, pathSteps, {
@@ -290,7 +361,11 @@ export async function runMobileAgent(
 
     // ----- exploration -----
     if (focusedStoryRun) {
-      await note("No screen path. Login or logout stories stay on those flows and do not explore Home, Logs, More, or other screens.");
+      await note(
+        authOnlyStory
+          ? "No screen path. Login or logout stories stay on those flows and do not explore other screens."
+          : "No screen path. The run follows the story's steps and does not explore other screens.",
+      );
     }
     const screens = new Map<string, { reviewed: boolean }>();
     let lastStepFile: string | undefined;
@@ -330,7 +405,7 @@ export async function runMobileAgent(
       lastStepFile = file;
       const nodes = all.filter((x) => x.pkg === pkg);
       const title = screenTitle(nodes);
-      const action = "Open the app and stay on the login and logout flows";
+      const action = authOnlyStory ? "Open the app and stay on the login and logout flows" : "Open the app and follow the story";
       steps.push({
         n: 1,
         file,
@@ -626,9 +701,10 @@ export async function runMobileAgent(
         !!lastStep &&
         lastStep.kind === "flow" &&
         (AUTH_OWNED_FLOWS.has(lastStep.name) || !!(customBuiltIn && AUTH_OWNED_FLOWS.has(customBuiltIn)));
-      const screensForSuite = flowOwnsFunctional || focusedStoryRun ? [] : screenList;
-      const formsForSuite = flowOwnsFunctional || focusedStoryRun ? [] : formList;
-      if (focusedStoryRun) await note("Functional testing: login and logout story checks only — other screens are not opened");
+      const subjectRun = focusedStoryRun && !flowOwnsFunctional ? await subjectSuite() : { screens: [] as ScreenUnderTest[], forms: [] as FormScreen[] };
+      const screensForSuite = flowOwnsFunctional ? [] : focusedStoryRun ? subjectRun.screens : screenList;
+      const formsForSuite = flowOwnsFunctional ? [] : focusedStoryRun ? subjectRun.forms : formList;
+      if (focusedStoryRun) await note(authOnlyStory ? "Functional testing: login and logout story checks only — other screens are not opened" : "Functional testing: the story subject in depth; other screens are only opened to check navigation");
       if (flowOwnsFunctional) {
         const owned = customBuiltIn || (lastStep.kind === "flow" ? lastStep.name : "");
         await note(
@@ -706,7 +782,7 @@ export async function runMobileAgent(
       }
       if (!pathSteps.length && storyActions.length) {
         const walked = (await storyPhase("Story steps", () =>
-          walkMobileStory({ ...pctx, dir, screenTitle, note: (line) => note(line) }, storyActions, { stayLocal: focusedStoryRun }),
+          walkStory(),
         )) ?? { results: [] as TestResult[], observed: "" };
         storyObserved = `${storyObserved}\n${walked.observed}`;
         authFlowResults.push(...walked.results);
@@ -817,7 +893,7 @@ export async function runMobileAgent(
     }
     if (!pathSteps.length && !doFunctional && storyActions.length) {
       const walked = (await storyPhase("Story steps", () =>
-        walkMobileStory({ ...pctx, dir, screenTitle, note: (line) => note(line) }, storyActions, { stayLocal: focusedStoryRun }),
+        walkStory(),
       )) ?? { results: [] as TestResult[], observed: "" };
       authFlowResults.push(...walked.results);
     }
