@@ -14,6 +14,7 @@ import { runWebDesignCompare } from "./web-design";
 import { runDesignCompare } from "./design";
 import { runMobileAgent } from "./mobile";
 import { parseSpec } from "../src/lib/openapi";
+import { combineStoryCorpus } from "../src/lib/flow";
 import {
   aiMode,
   generateTestCases,
@@ -39,8 +40,9 @@ async function handleGenerateCases({ jobId, moduleId }: GenerateCasesJob) {
   await db.job.update({ where: { id: jobId }, data: { status: "RUNNING" } });
   try {
     const mod = await db.module.findUniqueOrThrow({ where: { id: moduleId } });
+    const corpus = combineStoryCorpus(mod);
     const endpoints = parseSpec(mod.apiSpec);
-    const cases = await generateTestCases(mod, endpoints);
+    const cases = await generateTestCases({ ...mod, story: corpus.story || mod.story, acceptanceCriteria: corpus.acceptanceCriteria || mod.acceptanceCriteria }, endpoints);
     const code = await nextCode(moduleId, "TC", "testCase");
     await db.testCase.createMany({
       data: cases.map((c, i) => ({

@@ -48,6 +48,8 @@ model Module {
   webUrl             String     @default("")
   // Optional steps to reach the module's screen (see src/lib/flow.ts); empty = found from the story
   targetPath         String     @default("")
+  // JSON list of stories uploaded together onto this module. Empty path runs read all of them.
+  storyBundle        String     @default("")
   createdAt          DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
   testCases          TestCase[]

@@ -2,7 +2,7 @@
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { applyApiSelection, clearModuleStory, importApiCollection, importStoryFiles, readJiraStory, saveInputs, sendToJira, type CatalogRequest, type JiraState, type SaveState, type UploadedStory } from "@/app/actions";
+import { applyApiSelection, importApiCollection, importStoryFiles, keepModuleStories, readJiraStory, saveInputs, sendToJira, type CatalogRequest, type JiraState, type SaveState, type UploadedStory } from "@/app/actions";
 import { presentStory } from "@/lib/story-text";
 import { figmaStubBasePath, isFigmaStubUrl } from "@/lib/figma-stub";
 import { rememberedFileNames, rememberedStories, rememberFileNames, rememberStories } from "@/app/story-memory";
@@ -368,8 +368,10 @@ export function InputsForm({
     if (clearedThisModule) {
       setSaved((prev) => ({ storyKey: "", story: "", criteria: "", testData: prev.testData }));
       setTouched({ storyKey: false, story: false, criteria: false, testData: false });
-      void clearModuleStory(mod.id).then(() => router.refresh());
     }
+    // The run reads exactly the stories still listed here, whichever module each one is saved on.
+    const stillListed = kept.map((story) => ({ name: story.name, storyKey: story.storyKey, story: story.story, acceptanceCriteria: story.acceptanceCriteria }));
+    void keepModuleStories(mod.id, stillListed, clearedThisModule).then(() => router.refresh());
     setSheet({ busy: false, ok: true, msg: nextNames.length ? `Removed ${fileName}.` : "Removed the uploaded story file." });
   }
 

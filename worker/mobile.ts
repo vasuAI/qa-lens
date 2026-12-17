@@ -25,7 +25,15 @@ import {
   PASSWORD_HINT,
   resolveBuiltInFromCustomTarget,
   storyKeywords,
+  combineStoryCorpus,
+  buildStoryPlan,
+  extractStoryActions,
+  actionableStorySteps,
+  inferStoryJourneys,
+  storyClaimOutcome,
 } from "../src/lib/flow";
+import { runMobileStoryChecks } from "./story-checks";
+import { walkMobileStory } from "./story-walk";
 
 const MAX_STEPS = Number(process.env.MOBILE_MAX_STEPS) || 50;
 const SETTLE_MS = 2000;
@@ -101,6 +109,13 @@ export async function runMobileAgent(
         "Screen path needs a test account. Open Setup → Story, add email: and password: lines, Save, then re-run.",
       );
     }
+    const earlyCorpus = combineStoryCorpus(mod);
+    const earlyJourneys = mod.targetPath.trim() ? [] : inferStoryJourneys(earlyCorpus.story || mod.story, earlyCorpus.acceptanceCriteria || mod.acceptanceCriteria);
+    if (opts.useTestAccount && earlyJourneys.some((journey) => journey !== "forgot-password") && !hasLoginCredentials(mod.testData)) {
+      throw new Error(
+        "These stories need a test account for login or logout. Open Setup → Story, add email: and password: lines, Save, then re-run.",
+      );
+    }
 
     let device: MobileDevice;
     let pkg: string;
@@ -144,9 +159,51 @@ export async function runMobileAgent(
     await sleep(3000);
 
     // ----- where this module's screen is: story keywords, and QA's optional path -----
-    const keywords = storyKeywords(mod.story, mod.acceptanceCriteria);
+    const corpus = combineStoryCorpus(mod);
+    const storyText = corpus.story || mod.story;
+    const criteriaText = corpus.acceptanceCriteria || mod.acceptanceCriteria;
+    const keywords = storyKeywords(storyText, criteriaText);
+    if (corpus.titles.length > 1) await note(`Stories in this run: ${corpus.titles.join(", ")}`);
     if (keywords.length) await note(`Story keywords (tapped first): ${keywords.join(", ")}`);
     const { steps: pathSteps, errors: pathErrors } = parsePath(mod.targetPath);
+    const storyPlan = pathSteps.length ? null : buildStoryPlan(storyText, criteriaText);
+    const storyJourneys = storyPlan?.journeys ?? [];
+    const storyActions = pathSteps.length ? [] : actionableStorySteps(extractStoryActions(storyText, criteriaText)).filter((action) => !storyPlan?.expect.dialogText.some((line) => line.toLowerCase() === action.text.toLowerCase())).filter((action) => action.surface !== "web");
+    // A story with journeys or steps is tested as written; the run does not wander the rest of the app.
+    // Every screen story in the run gets its subject tested (several uploaded stories run one after another).
+    const subjectScreens = (storyPlan?.subjectScreens ?? []).slice(0, 5);
+    const focusedStoryRun = !pathSteps.length && (storyJourneys.length > 0 || storyActions.length > 0 || subjectScreens.length > 0);
+    /** Login / logout stories stay on those flows; other stories may move between the screens they name. */
+    const authOnlyStory = storyJourneys.length > 0 && subjectScreens.length === 0;
+    if (!pathSteps.length && !storyText.trim() && !criteriaText.trim()) {
+      await note("This module has no story saved (Setup → Story is empty), so the run only explores the app. Upload the story on this module, then run again.");
+    } else if (corpus.titles.length === 1) {
+      await note(`Story in this run: ${corpus.titles[0]}`);
+    }
+    if (storyPlan?.subjects.length) {
+      await note(
+        `Story subject: ${storyPlan.subjects.join(", ")}. It is tested end to end; other screens the story names are only opened to check navigation.`,
+      );
+    }
+    if (storyActions.length) await note(`Story steps to follow: ${storyActions.map((action) => action.kind === "tap" && action.expect ? `tap "${action.text}" → "${action.expect}"` : `${action.kind} "${action.text}"`).join("; ")}`);
+    if (storyPlan) {
+      await note(`No screen path. Stories imply journey checks: ${storyJourneys.join(", ") || "none"}`);
+      if (storyPlan.checks.length) await note(`Story checks from the uploaded text: ${storyPlan.checks.join(", ")}`);
+      for (const line of storyPlan.qualityNotes) {
+        await note(`Story text needs a fix: ${line}`);
+        found.push({
+          title: line.slice(0, 180),
+          severity: "MINOR",
+          category: "Story",
+          expected: "Story text that can be tested as written",
+          actual: line,
+          confidence: 80,
+          reasoning: "The uploaded story looks incomplete or inconsistent. The run still tested the headings and the points that were clear.",
+          path: ["Read the uploaded stories"],
+        });
+      }
+      for (const line of storyPlan.unexercised) await note(`Story condition not exercised: ${line}`);
+    }
     for (const e of pathErrors) await note(`Path: ${e}`);
     const pctx = { device, pkg, testData: opts.useTestAccount ? mod.testData : "", runId };
     let baseRoute: string[] = []; // replayed after every fresh start
@@ -173,6 +230,92 @@ export async function runMobileAgent(
       void note(`Form found on path: "${title}" (${stepsToHere.length} step(s))`);
     };
     const authFlowResults: AuthFlowResult[] = [];
+    /**
+     * One story phase (checks, steps, a journey). If it throws, the run records why and goes on to the
+     * next phase instead of failing and losing every result so far. Results are saved after each phase.
+     */
+    const storyPhase = async <T extends { results: unknown[] },>(name: string, fn: () => Promise<T>): Promise<T | null> => {
+      let value: T | null = null;
+      try {
+        value = await fn();
+        return value;
+      } catch (err) {
+        if (isRunStoppedError(err)) throw err;
+        const why = (err as Error).message;
+        console.error(`[run-mobile-agent] ${name}`, err);
+        await note(`${name} stopped early (QA Lens error, not an app bug): ${why}`);
+        authFlowResults.push({
+          id: `story-error-${authFlowResults.length + 1}`,
+          screen: name,
+          title: `${name} could not finish`,
+          status: "SKIP",
+          expected: `${name} runs to the end`,
+          actual: `QA Lens error: ${why}`,
+        });
+        await device.hideKeyboard().catch(() => {});
+        return null;
+      } finally {
+        // The caller adds this phase's rows after it returns; save them now too, so a later crash keeps them.
+        const sofar = [...authFlowResults, ...((value?.results ?? []) as AuthFlowResult[])];
+        await note(`${name}: ${sofar.length} result(s) saved so far`, { results: sofar as TestResult[] });
+      }
+    };
+    /** A story that starts logged in ("User is logged in") logs in first when the app is on a login screen. */
+    let storyLoginDone = false;
+    const startLoggedIn = async () => {
+      if (storyLoginDone) return;
+      storyLoginDone = true;
+      const needsLogin = /\b(?:is|are|be|being|stays?)\s+(?:logged|signed)[- ]in\b|\b(?:after|once)\s+(?:logging|signing)\s+in\b|\b(?:logged|signed)[- ]in\s+users?\b/i.test(`${storyText}\n${criteriaText}`);
+      if (!authOnlyStory && needsLogin) {
+        const onLogin = (await device.nodes()).some((n) => n.pkg === pkg && n.password);
+        if (onLogin) {
+          if (!hasLoginCredentials(mod.testData)) {
+            await note("The story starts logged in, but Test data has no email: / password: lines, so the steps run from the login screen");
+          } else {
+            const login = await loginHere(pctx);
+            await note(login.ok ? "Logged in with the test account: the story starts logged in" : `Could not log in first: ${login.why}`);
+            await sleep(2500);
+          }
+        }
+      }
+    };
+    /** The story's steps, from its subject screen. */
+    const walkStory = async () => {
+      await startLoggedIn();
+      if (subjectScreens.length) {
+        const reached = await runPath(pctx, [{ kind: "reach", text: subjectScreens[0] }]);
+        if (!reached.ok) await note(`Could not open the story subject "${subjectScreens[0]}" first: ${reached.why ?? "not found"}`);
+      }
+      return walkMobileStory({ ...pctx, dir, screenTitle, note: (line) => note(line) }, storyActions, {
+        stayLocal: authOnlyStory,
+        subjects: storyPlan?.subjects ?? [],
+      });
+    };
+    /**
+     * The subject screen gets the full screen and form checks (cards, toggles, search, fields), one level deep.
+     * Screens it links to are opened and closed again, not tested in depth.
+     */
+    const subjectSuite = async () => {
+      const screensHere: ScreenUnderTest[] = [];
+      const formsHere: FormScreen[] = [];
+      if (authOnlyStory) return { screens: screensHere, forms: formsHere };
+      await startLoggedIn();
+      for (const subject of subjectScreens) {
+        const steps = [{ kind: "reach" as const, text: subject }];
+        const reached = await runPath(pctx, steps);
+        const nodes = (await device.nodes()).filter((n) => n.pkg === pkg);
+        if (!reached.ok) {
+          await note(`Functional testing: could not open the story subject "${subject}": ${reached.why ?? "not found"}`);
+          continue;
+        }
+        const title = screenTitle(nodes);
+        const entry = { title, route: ["@path"], pathSteps: steps };
+        screensHere.push(entry);
+        if (nodes.some((n) => n.editable && !n.password)) formsHere.push(entry);
+        await note(`Functional testing: the story subject "${subject}" (screen "${title}") gets the full screen checks`);
+      }
+      return { screens: screensHere, forms: formsHere };
+    };
     const followPath = async () => {
       if (!pathSteps.length) return false;
       const r = await runPath(pctx, pathSteps, {
@@ -217,6 +360,13 @@ export async function runMobileAgent(
     }
 
     // ----- exploration -----
+    if (focusedStoryRun) {
+      await note(
+        authOnlyStory
+          ? "No screen path. Login or logout stories stay on those flows and do not explore other screens."
+          : "No screen path. The run follows the story's steps and does not explore other screens.",
+      );
+    }
     const screens = new Map<string, { reviewed: boolean }>();
     let lastStepFile: string | undefined;
     let relaunches = 0;
@@ -246,7 +396,32 @@ export async function runMobileAgent(
     const leadsTo = new Map<string, string>(); // "title|element key" → title of the screen it opened
     let lastPick: string | null = null;
 
-    for (let n = 1; n <= MAX_STEPS; n++) {
+    if (focusedStoryRun) {
+      const fg = await device.foreground();
+      const { png, all, stable } = await captureStable(device);
+      if (!stable) await note("Screen kept changing; captured anyway");
+      const file = "step-01.png";
+      await writeFile(path.join(dir, file), png);
+      lastStepFile = file;
+      const nodes = all.filter((x) => x.pkg === pkg);
+      const title = screenTitle(nodes);
+      const action = authOnlyStory ? "Open the app and stay on the login and logout flows" : "Open the app and follow the story";
+      steps.push({
+        n: 1,
+        file,
+        action,
+        activity: fg.activity,
+        screen: title,
+        texts: nodes.filter((x) => x.text.trim()).map((x) => ({ t: x.text.trim(), b: x.bounds, ...(x.editable ? { edit: true } : {}) })),
+        width: Math.max(...all.map((x) => x.bounds[2]), 0),
+        density,
+      });
+      pathSoFar.push(action);
+      lastAction = action;
+      await note(`01  screen "${title}" → ${action}`, { completed: 1 });
+    }
+
+    for (let n = 1; !focusedStoryRun && n <= MAX_STEPS; n++) {
       await honourRunControl(runId);
       // Did the last action crash or freeze the app?
       let crash = await device.crashLog();
@@ -364,7 +539,7 @@ export async function runMobileAgent(
       if (aiMode() === "live" && !screen.reviewed) {
         screen.reviewed = true;
         try {
-          const findings = await reviewScreen(png, { app: mod.apkName, screen: title, story: mod.story, criteria: mod.acceptanceCriteria });
+          const findings = await reviewScreen(png, { app: mod.apkName, screen: title, story: storyText, criteria: criteriaText });
           for (const f of findings) found.push({ ...f, stepFile: file, path: [...pathSoFar] });
           if (findings.length) await note(`AI review of "${title}": ${findings.length} possible issue(s)`);
         } catch (err) {
@@ -526,8 +701,10 @@ export async function runMobileAgent(
         !!lastStep &&
         lastStep.kind === "flow" &&
         (AUTH_OWNED_FLOWS.has(lastStep.name) || !!(customBuiltIn && AUTH_OWNED_FLOWS.has(customBuiltIn)));
-      const screensForSuite = flowOwnsFunctional ? [] : screenList;
-      const formsForSuite = flowOwnsFunctional ? [] : formList;
+      const subjectRun = focusedStoryRun && !flowOwnsFunctional ? await subjectSuite() : { screens: [] as ScreenUnderTest[], forms: [] as FormScreen[] };
+      const screensForSuite = flowOwnsFunctional ? [] : focusedStoryRun ? subjectRun.screens : screenList;
+      const formsForSuite = flowOwnsFunctional ? [] : focusedStoryRun ? subjectRun.forms : formList;
+      if (focusedStoryRun) await note(authOnlyStory ? "Functional testing: login and logout story checks only — other screens are not opened" : "Functional testing: the story subject in depth; other screens are only opened to check navigation");
       if (flowOwnsFunctional) {
         const owned = customBuiltIn || (lastStep.kind === "flow" ? lastStep.name : "");
         await note(
@@ -574,17 +751,181 @@ export async function runMobileAgent(
                 screenTitle,
                 note: (l) => note(l),
                 resetBetweenTests: !keepSession,
-                story: mod.story,
-                acceptanceCriteria: mod.acceptanceCriteria,
+                story: storyText,
+                acceptanceCriteria: criteriaText,
               },
             )
           : { results: [] as TestResult[], findings: [] as typeof found };
       for (const f of results.findings) found.push(f);
+      let storyObserved = "";
+      if (!pathSteps.length && storyPlan?.checks.length) {
+        await note("Story checks: login screen UI and validations from the uploaded stories");
+        const storyRun = (await storyPhase("Story checks", () =>
+          runMobileStoryChecks({ ...pctx, dir, screenTitle, note: (line) => note(line) }, storyPlan),
+        )) ?? { results: [] as TestResult[], observed: "" };
+        storyObserved = storyRun.observed;
+        authFlowResults.push(...storyRun.results);
+        for (const row of storyRun.results) {
+          if (row.status !== "FAIL") continue;
+          found.push({
+            title: `${row.screen}: ${row.title} — ${row.actual}`.slice(0, 180),
+            severity: "MAJOR",
+            category: "Functional",
+            expected: row.expected,
+            actual: row.actual,
+            confidence: 75,
+            reasoning: "The uploaded stories describe this check, and no Screen path was set.",
+            stepFile: row.file,
+            path: ["No screen path", row.title],
+          });
+        }
+      }
+      if (!pathSteps.length && storyActions.length) {
+        const walked = (await storyPhase("Story steps", () =>
+          walkStory(),
+        )) ?? { results: [] as TestResult[], observed: "" };
+        storyObserved = `${storyObserved}\n${walked.observed}`;
+        authFlowResults.push(...walked.results);
+        for (const row of walked.results) {
+          if (row.status !== "FAIL") continue;
+          found.push({
+            title: `${row.screen}: ${row.title} — ${row.actual}`.slice(0, 180),
+            severity: "MAJOR",
+            category: "Functional",
+            expected: row.expected,
+            actual: row.actual,
+            confidence: 75,
+            reasoning: "The uploaded story says to check or open this point, and no Screen path was set.",
+            stepFile: row.file,
+            path: ["No screen path", row.title],
+          });
+        }
+      }
+      if (!pathSteps.length && storyJourneys.length) {
+        const loginAlreadyPassed = [...results.results, ...authFlowResults].some((row) => /log in with the test account|login with test account/i.test(row.title) && row.status === "PASS");
+        for (const journey of storyJourneys) {
+          await honourRunControl(runId);
+          const runName = journey === "login-logout" && loginAlreadyPassed ? "logout" : journey;
+          if (journey === "login" && loginAlreadyPassed) {
+            await note("Story journey login: valid login already passed in functional checks");
+            continue;
+          }
+          await note(`Story journey: ${runName} (no screen path — minimum end-to-end from the stories)`);
+          const { runAuthFlow } = await import("./auth-flow");
+          const flow = (await storyPhase(`Story journey ${runName}`, () => runAuthFlow(pctx, runName, { dir, screenTitle, note: (line) => note(line), expect: storyPlan?.expect }))) ?? {
+            ok: false as const,
+            why: "QA Lens error during the journey",
+            results: [] as AuthFlowResult[],
+          };
+          authFlowResults.push(...flow.results);
+          for (const row of flow.results) {
+            if (row.status !== "FAIL") continue;
+            found.push({
+              title: `${row.screen}: ${row.title} — ${row.actual}`.slice(0, 180),
+              severity: "MAJOR",
+              category: "Functional",
+              expected: row.expected,
+              actual: row.actual,
+              confidence: 75,
+              reasoning: "The uploaded stories describe this journey, and no Screen path was set, so the run checked the minimum end-to-end flow.",
+              stepFile: row.file,
+              path: [`Story journey ${runName}`],
+            });
+          }
+          if (!flow.ok) await note(`Story journey ${runName} did not finish: ${flow.why}`);
+        }
+      }
+      if (!pathSteps.length && storyPlan) {
+        const ran = [...authFlowResults, ...results.results].map((row) => `${row.id} ${row.title} ${row.status}`).join("\n");
+        const observed = [
+          storyObserved,
+          ...steps.flatMap((step) => step.texts?.map((text) => text.t) ?? []),
+          ...authFlowResults.map((row) => `${row.title} ${row.expected} ${row.actual}`),
+          ...results.results.map((row) => `${row.title} ${row.expected} ${row.actual}`),
+        ].join("\n");
+        for (const claim of storyPlan.messages) {
+          const outcome = storyClaimOutcome(claim, observed, ran);
+          if (outcome === "seen") continue;
+          if (outcome === "not-run") {
+            await note(`Story message not exercised: "${claim}"`);
+            continue;
+          }
+          found.push({
+            title: `Story expects "${claim}", and the matching check did not show it`,
+            severity: "MAJOR",
+            category: "Functional",
+            expected: claim,
+            actual: "The matching check ran, and the app did not show this wording",
+            confidence: 65,
+            reasoning: "The story names this message. If the app uses different wording, the story and the app do not match.",
+            path: ["Read the uploaded stories", "Run the matching login, validation, or logout check"],
+          });
+        }
+      }
       const merged: TestResult[] = [...authFlowResults, ...results.results];
       const passed = merged.filter((r) => r.status === "PASS").length;
       const failed = merged.filter((r) => r.status === "FAIL").length;
       await note(`Functional tests: ${passed} passed, ${failed} failed, ${merged.length - passed - failed} skipped`, {
         results: merged,
+      });
+    }
+
+    if (!pathSteps.length && !doFunctional && storyPlan?.checks.length) {
+      await note("Story checks: login screen UI and validations from the uploaded stories");
+      const storyRun = (await storyPhase("Story checks", () =>
+        runMobileStoryChecks({ ...pctx, dir, screenTitle, note: (line) => note(line) }, storyPlan),
+      )) ?? { results: [] as TestResult[], observed: "" };
+      authFlowResults.push(...storyRun.results);
+      for (const row of storyRun.results) {
+        if (row.status !== "FAIL") continue;
+        found.push({
+          title: `${row.screen}: ${row.title} — ${row.actual}`.slice(0, 180),
+          severity: "MAJOR",
+          category: "Functional",
+          expected: row.expected,
+          actual: row.actual,
+          confidence: 75,
+          reasoning: "The uploaded stories describe this check, and no Screen path was set.",
+          stepFile: row.file,
+          path: ["No screen path", row.title],
+        });
+      }
+    }
+    if (!pathSteps.length && !doFunctional && storyActions.length) {
+      const walked = (await storyPhase("Story steps", () =>
+        walkStory(),
+      )) ?? { results: [] as TestResult[], observed: "" };
+      authFlowResults.push(...walked.results);
+    }
+    if (!pathSteps.length && storyJourneys.length && !doFunctional) {
+      for (const journey of storyJourneys) {
+        await honourRunControl(runId);
+        await note(`Story journey: ${journey} (no screen path — minimum end-to-end from the stories)`);
+        const { runAuthFlow } = await import("./auth-flow");
+        const flow = (await storyPhase(`Story journey ${journey}`, () => runAuthFlow(pctx, journey, { dir, screenTitle, note: (line) => note(line), expect: storyPlan?.expect }))) ?? {
+          ok: false as const,
+          why: "QA Lens error during the journey",
+          results: [] as AuthFlowResult[],
+        };
+        authFlowResults.push(...flow.results);
+        for (const row of flow.results) {
+          if (row.status !== "FAIL") continue;
+          found.push({
+            title: `${row.screen}: ${row.title} — ${row.actual}`.slice(0, 180),
+            severity: "MAJOR",
+            category: "Functional",
+            expected: row.expected,
+            actual: row.actual,
+            confidence: 75,
+            reasoning: "The uploaded stories describe this journey, and no Screen path was set, so the run checked the minimum end-to-end flow.",
+            stepFile: row.file,
+            path: [`Story journey ${journey}`],
+          });
+        }
+        if (!flow.ok) await note(`Story journey ${journey} did not finish: ${flow.why}`);
+      }
+      await note(`Story journey checks: ${authFlowResults.filter((row) => row.status === "PASS").length} passed, ${authFlowResults.filter((row) => row.status === "FAIL").length} failed`, {
+        results: authFlowResults as TestResult[],
       });
     }
 
