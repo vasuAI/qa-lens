@@ -324,7 +324,19 @@ export function storyKeywords(story: string, criteria: string): string[] {
   const counts = new Map<string, number>();
   for (const w of words) counts.set(w, (counts.get(w) ?? 0) + 1);
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([w]) => w);
-  return [...new Set([...quoted, ...ranked])].slice(0, 15);
+  const bullets = text
+    .split(/\n+/)
+    .map((line) => plainLineSafe(line))
+    .filter((line) => line.length >= 3 && line.length <= 40 && line.split(/\s+/).length <= 5);
+  return [...new Set([...quoted, ...bullets.map((line) => line.toLowerCase()), ...ranked])].slice(0, 24);
+}
+
+function plainLineSafe(line: string) {
+  return line
+    .replace(/^\s*[-*•#\d.)]+\s*/, "")
+    .replace(/[*_`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** Actionable functional probes preferred from story / acceptance criteria (rule-based, no AI). */
@@ -345,8 +357,9 @@ export function functionalProbeIntents(story: string, criteria: string): Functio
     const t = line.replace(/^\s*[-*•\d.)]+\s*/, "").trim();
     if (!t || t.length < 8) continue;
     let m: RegExpMatchArray | null;
-    if ((m = t.match(/\b(?:tap|click|open|select|press)\s+(?:on\s+|the\s+)?["“']?([^"”'.]{3,40})["”']?/i))) {
-      push("tap", m[1]);
+    if ((m = t.match(/\b(?:tapping|tap|clicking|click|opening|open|selecting|select|pressing|press)\s+(?:on\s+)?(?:the\s+)?["“']([^"”']{3,40})["”']/i))
+      || (m = t.match(/\b(?:tapping|tap|clicking|click|opening|open|selecting|select|pressing|press)\s+(?:on\s+)?(?:the\s+)?([A-Za-z][A-Za-z0-9 /&'-]{2,40}?)(?=\s*(?:option|button|link|screen)?\s*[,.]|$)/i))) {
+      if (!/^(it|this|that|this option|on it|on this)$/i.test(m[1].trim()) && !/\b(user will|redirect)/i.test(m[1])) push("tap", m[1]);
     } else if ((m = t.match(/\b(?:see|show|shows|display|displays|view|views)\s+(?:the\s+)?["“']?([^"”'.]{3,40})["”']?/i))) {
       push("see", m[1]);
     }
@@ -358,7 +371,109 @@ export function functionalProbeIntents(story: string, criteria: string): Functio
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
-  }).slice(0, 12);
+  }).slice(0, 24);
+}
+
+export type StoryAction = { kind: "see" | "tap" | "reach"; text: string; expect?: string; surface?: "app" | "web" };
+
+const cleanStoryTarget = (raw: string) =>
+  raw
+    .replace(/["“”]/g, "")
+    .replace(/^(the|a|an)\s+/i, "")
+    .replace(/\s+(screen|option|button|link|cta|control)$/i, "")
+    .replace(/\s+page$/i, (suffix, _offset, full) => (full.trim().split(/\s+/).length > 2 ? "" : suffix))
+    .replace(/[.:]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * Ordered steps written in the stories: see this, tap that, then land on the named screen.
+ * Used only when Setup has no Screen path. An explicit path still wins.
+ */
+export function extractStoryActions(story: string, criteria: string): StoryAction[] {
+  const actions: StoryAction[] = [];
+  const seen = new Set<string>();
+  const push = (action: StoryAction) => {
+    const text = cleanStoryTarget(action.text);
+    const expect = action.expect ? cleanStoryTarget(action.expect) : undefined;
+    if (text.length < 3 || text.length > 48) return;
+    if (/^(acceptance criteria|pre condition|business logics?|error & validations?|for app|for web)$/i.test(text)) return;
+    const key = `${action.kind}:${text.toLowerCase()}:${(expect ?? "").toLowerCase()}:${action.surface ?? ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    actions.push({ kind: action.kind, text, ...(expect ? { expect } : {}), ...(action.surface ? { surface: action.surface } : {}) });
+  };
+
+  let lastTap = -1;
+  let lastLabel = "";
+  let surface: "app" | "web" | undefined;
+  for (const line of `${story}\n${criteria}`.split(/\n+/)) {
+    const plain = plainLineSafe(line);
+    if (!plain) continue;
+    if (/^for app$/i.test(plain.replace(/[:.]+$/, ""))) {
+      surface = "app";
+      continue;
+    }
+    if (/^for web$/i.test(plain.replace(/[:.]+$/, ""))) {
+      surface = "web";
+      continue;
+    }
+    if (/^(error & validations?|business logics?|acceptance criteria|preconditions?)$/i.test(plain.replace(/[:.]+$/, ""))) surface = undefined;
+    const tap = plain.match(
+      /\b(?:by\s+)?(?:tapping|tap|clicking|click|pressing|press|selecting|select)\s+(?:on\s+)?(?:the\s+)?["“]([^"”]{2,48})["”]/i,
+    ) ?? plain.match(
+      /\b(?:by\s+)?(?:tapping|tap|clicking|click|pressing|press|selecting|select)\s+(?:on\s+)?(?:the\s+)?(it|this option|this|that|[A-Za-z][A-Za-z0-9 /&'-]{1,40}?)(?=\s*(?:option|button|link)?\s*[,.]|$)/i,
+    );
+    const dest = plain.match(
+      /\b(?:redirected|redirects|taken|navigat(?:e|ed|es)|go(?:es)?|opens?|(?:takes?|brings?|sends?|returns?|lands?)(?:\s+(?:the\s+)?(?:user|you|them))?)\s+(?:back\s+)?(?:to|on)\s+(?:the\s+)?["“]?([^"”.,]{2,48})/i,
+    );
+    const destName = dest?.[1]?.split(/\s+(?:with|and)\s+/i)[0]?.trim();
+    if (tap) {
+      const raw = tap[1].trim();
+      const heading = plain.split(/[:.]/)[0]?.trim() ?? "";
+      const pronoun = /^(it|this|that|this option)$/i.test(raw);
+      const text = pronoun ? (looksLikeUiLabel(heading) ? heading : lastLabel) : raw;
+      if (text) {
+        push({ kind: "tap", text, ...(destName ? { expect: destName } : {}), ...(surface ? { surface } : {}) });
+        lastTap = actions.length - 1;
+      }
+      continue;
+    }
+    if (dest) {
+      // Only a redirect line continues the previous tap. "Go to Website URL" is its own destination.
+      if (lastTap >= 0 && !actions[lastTap].expect && /\bredirect/i.test(plain) && destName) actions[lastTap].expect = cleanStoryTarget(destName);
+      else if (destName) push({ kind: "reach", text: destName, ...(surface ? { surface } : {}) });
+      continue;
+    }
+    for (const match of plain.matchAll(/["“]([^"”]{3,48})["”]/g)) {
+      // A quoted message ("error … "X"", "toast "Y"") is checked by the validation / journey checks, not as screen copy.
+      const before = plain.slice(0, match.index ?? 0);
+      if (/\b(toast|message|snackbar|stating|states|says|error|alert)\s*(?:as|of|like)?\s*:?\s*$/i.test(before)) continue;
+      if (!/\b(required|invalid|must be|credentials|internet|success)\b/i.test(match[1])) push({ kind: "see", text: match[1], ...(surface ? { surface } : {}) });
+    }
+    const label = plain.replace(/[:.]+$/, "").trim();
+    if (/^(preconditions?|acceptance criteria|placeholder text|ctas?|story|email|phone number|password|error & validations?|business logics?|for app|for web)$/i.test(label)) {
+      continue;
+    }
+    if (looksLikeUiLabel(label)) {
+      push({ kind: "see", text: label, ...(surface ? { surface } : {}) });
+      lastLabel = label;
+    }
+  }
+  return actions.slice(0, 24);
+}
+
+/** Drop section headings, journey-owned taps, and error sentences so a run follows real extra controls. */
+export function actionableStorySteps(actions: StoryAction[]) {
+  return actions.filter((action) => {
+    if (/^(preconditions?|acceptance criteria|placeholder text|ctas?|story|email|phone number|error & validations?|business logics?|for app|for web)$/i.test(action.text)) return false;
+    if (action.kind === "see" && /\b(required|valid email|valid phone|invalid credentials|logged out successfully|internet connection|app name|logo)\b/i.test(action.text)) return false;
+    if (action.kind === "see" && /^(login|log in|sign in|logout|log out|sign out|cancel|continue)$/i.test(action.text)) return false;
+    if (STORY_PLACEHOLDER.test(action.text) || STORY_SECTION.test(action.text) || TICKET_KEY.test(action.text)) return false;
+    if (action.kind === "tap" && /^(log ?in|sign ?in|log ?out|sign ?out|cancel|continue|forgot password|reset password)$/i.test(action.text)) return false;
+    if (action.kind === "reach" && /^(login|log in|sign in|home|forgot password|login screen)$/i.test(action.text)) return false;
+    return true;
+  });
 }
 
 /** How many keywords a label or a screen's texts contain (whole-word, simple plural tolerant). */
@@ -373,3 +488,390 @@ export function keywordHits(text: string, keywords: string[]) {
 /** Field hints in common app languages (English, Spanish, French, Portuguese, German). Case-insensitive. */
 export const EMAIL_HINT = /e-?mail|correo|courriel|endere[cç]o de e-?mail/i;
 export const PASSWORD_HINT = /pass|contrase[nñ]a|clave|mot de passe|senha|kennwort/i;
+
+export type BundledStory = {
+  name?: string;
+  storyKey?: string;
+  story: string;
+  acceptanceCriteria: string;
+};
+
+/** Stories uploaded together. The module story stays first so a later edit still counts. */
+export function parseStoryBundle(raw: string): BundledStory[] {
+  if (!raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item) => {
+      if (!item || typeof item !== "object") return [];
+      const row = item as Record<string, unknown>;
+      const story = String(row.story ?? "");
+      const acceptanceCriteria = String(row.acceptanceCriteria ?? "");
+      if (!story.trim() && !acceptanceCriteria.trim()) return [];
+      return [{
+        name: String(row.name ?? ""),
+        storyKey: String(row.storyKey ?? ""),
+        story,
+        acceptanceCriteria,
+      }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function serializeStoryBundle(stories: BundledStory[]) {
+  return JSON.stringify(
+    stories.map((story) => ({
+      name: story.name ?? "",
+      storyKey: story.storyKey ?? "",
+      story: story.story,
+      acceptanceCriteria: story.acceptanceCriteria,
+    })),
+  );
+}
+
+/** Current module story plus any other stories uploaded with it. */
+export function combineStoryCorpus(mod: { story: string; acceptanceCriteria: string; storyBundle?: string; storyKey?: string | null; name?: string }) {
+  const bundle = parseStoryBundle(mod.storyBundle ?? "");
+  const parts: BundledStory[] = [];
+  const seen = new Set<string>();
+  const add = (part: BundledStory) => {
+    const key = `${part.storyKey ?? ""}\n${part.story}\n${part.acceptanceCriteria}`.trim().toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    parts.push(part);
+  };
+  add({ story: mod.story, acceptanceCriteria: mod.acceptanceCriteria, storyKey: mod.storyKey ?? "", name: mod.name ?? "" });
+  for (const part of bundle) {
+    const key = `${part.story}\n${part.acceptanceCriteria}`.trim().toLowerCase();
+    const existing = parts.find((row) => `${row.story}\n${row.acceptanceCriteria}`.trim().toLowerCase() === key);
+    if (existing) {
+      if (!existing.name && part.name) existing.name = part.name;
+      if (!existing.storyKey && part.storyKey) existing.storyKey = part.storyKey;
+      continue;
+    }
+    add(part);
+  }
+  return {
+    story: parts.map((part) => part.story.trim()).filter(Boolean).join("\n\n"),
+    acceptanceCriteria: parts.map((part) => part.acceptanceCriteria.trim()).filter(Boolean).join("\n\n"),
+    titles: parts.map((part) => part.storyKey || part.name || "").filter(Boolean),
+  };
+}
+
+export type InferredJourney = "login" | "logout" | "login-logout" | "forgot-password";
+
+/**
+ * Minimum journeys implied by story headings and wording.
+ * Used only when Setup has no Screen path. An explicit path still wins.
+ */
+export function inferStoryJourneys(story: string, criteria: string): InferredJourney[] {
+  const text = `${story}\n${criteria}`;
+  const login = /\b(log\s*in|sign\s*in|login)\b/i.test(text);
+  const logout = /\b(log\s*out|sign\s*out|logout)\b/i.test(text);
+  const forgot = /\b(forgot[- ]password|reset(?:\s+your)?\s+password)\b/i.test(text);
+  const journeys: InferredJourney[] = [];
+  // Forgot password stays on the login wall, so run it before a journey that signs in.
+  if (forgot) journeys.push("forgot-password");
+  if (login && logout) journeys.push("login-logout");
+  else if (logout) journeys.push("logout");
+  else if (login) journeys.push("login");
+  return journeys;
+}
+
+const MESSAGE_LINE = /\b(error|toast|message|says|stating|shown|required|invalid|success|validation)\b/i;
+const MESSAGE_WORDS = /\b(required|invalid|please|must|success|credential|error|valid|internet|complete|incorrect|between)\b/i;
+
+function looksLikeMessage(phrase: string) {
+  const words = phrase.split(/\s+/).filter(Boolean);
+  return words.length >= 3 || MESSAGE_WORDS.test(phrase);
+}
+
+/** Quoted user-facing messages the story says the app should show. Button names are not messages. */
+export function storyMessageClaims(story: string, criteria: string): string[] {
+  const claims: string[] = [];
+  for (const line of `${story}\n${criteria}`.split(/\n+/)) {
+    if (!MESSAGE_LINE.test(line)) continue;
+    for (const match of line.matchAll(/["“]([^"”]{4,120})["”]/g)) {
+      const phrase = match[1].replace(/\s+/g, " ").trim();
+      const before = line.slice(0, match.index ?? 0);
+      const named = /\b(toast|message|snackbar|stating|states|says|error|alert|text)\s*(?:as|of|like)?\s*:?\s*$/i.test(before);
+      if (phrase && (named || looksLikeMessage(phrase))) claims.push(phrase);
+    }
+  }
+  return [...new Set(claims.map((claim) => claim.toLowerCase()))].map(
+    (lower) => claims.find((claim) => claim.toLowerCase() === lower) ?? lower,
+  );
+}
+
+export type StoryCheck =
+  | "login-ui"
+  | "login-button"
+  | "blur-required"
+  | "password-length"
+  | "invalid-phone"
+  | "password-toggle"
+  | "create-account"
+  | "logout-dialog";
+
+/** What the story says the login / logout journeys should end on. Every field comes from the story text. */
+export type JourneyExpect = {
+  /** Screen named after tapping Log in (e.g. "Home"). */
+  afterLogin?: string;
+  /** Screen named after tapping Forgot password. */
+  afterForgot?: string;
+  /** Screen named after confirming Log out (e.g. "Login"). */
+  afterLogout?: string;
+  /** Lines the story lists for the confirm pop-up (title, question). */
+  dialogText: string[];
+  /** Toast / message the story says follows logout. */
+  logoutMessage?: string;
+};
+
+export type StoryPlan = {
+  expect: JourneyExpect;
+  /** Short labels the web page should show (lines under "For App" left out). */
+  webUiLabels: string[];
+  journeys: InferredJourney[];
+  checks: StoryCheck[];
+  uiLabels: string[];
+  messages: string[];
+  passwordMin: number | null;
+  passwordMax: number | null;
+  unexercised: string[];
+  qualityNotes: string[];
+};
+
+const plainLine = (line: string) =>
+  line
+    .replace(/^\s*[-*•#\d.)]+\s*/, "")
+    .replace(/[*_`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Short on-screen copy, not a full instruction sentence. */
+function looksLikeUiLabel(label: string) {
+  const words = label.split(/\s+/).filter(Boolean);
+  if (/["“”]/.test(label) || label.length < 3 || label.length > 40 || words.length > 6) return false;
+  if (/^(on the|as an?|i want)\b/i.test(label)) return false;
+  if (/\b(screen|page)\b/i.test(label) && words.length > 2) return false;
+  if (/\b(log ?in|sign ?in).*\b(log ?out|sign ?out)\b/i.test(label)) return false;
+  if (/[.?!]$/.test(label) && words.length > 4) return false;
+  return !/\b(user|users|want|will|shall|must|should|tapping|click|clicked|enter|redirects?|view|shown|error|required|invalid|acceptance|criteria|condition|business|behaviour|behavior|validations?|logics?)\b/i.test(label);
+}
+
+const LOGIN_WORD = /^(log ?in|sign ?in)$/i;
+const LOGOUT_WORD = /^(log ?out|sign ?out)$/i;
+
+/**
+ * Story-named outcomes for the journeys: where Log in leads, the pop-up copy, and the logout message.
+ * Generic wording rules only ("redirected to", "pop-up with the following", "toast message"), no app names.
+ */
+export function journeyExpectations(story: string, criteria: string): JourneyExpect {
+  const text = `${story}\n${criteria}`;
+  const actions = extractStoryActions(story, criteria);
+  const afterLogin = actions.find((a) => a.kind === "tap" && LOGIN_WORD.test(a.text) && a.expect && a.surface !== "web")?.expect;
+  const afterForgot = actions.find((a) => a.kind === "tap" && /^(forgot|reset) password$/i.test(a.text) && a.expect && a.surface !== "web")?.expect;
+  const afterLogout = actions.find((a) => a.kind === "tap" && LOGOUT_WORD.test(a.text) && a.expect && a.surface !== "web")?.expect;
+
+  const dialogText: string[] = [];
+  const lines = text.split(/\n+/);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/\b(pop-?up|dialog|modal|alert|bottom sheet)\b/i.test(lines[i]) || !/\b(log ?out|sign ?out)\b/i.test(lines.slice(Math.max(0, i - 3), i + 4).join(" "))) continue;
+    for (const raw of lines.slice(i + 1, i + 10)) {
+      const line = plainLine(raw).replace(/:$/, "").trim();
+      if (!line) continue;
+      if (/^(ctas?|buttons?|actions?|error|business|preconditions?|acceptance criteria)\b/i.test(line)) break;
+      if (/^(placeholder text|title|text|details?)$/i.test(line)) continue;
+      if (line.length > 80 || /\b(by tapping|by clicking|user will|redirect)\b/i.test(line)) continue;
+      if (!dialogText.some((d) => d.toLowerCase() === line.toLowerCase())) dialogText.push(line);
+    }
+    break;
+  }
+
+  let logoutMessage: string | undefined;
+  for (const line of lines) {
+    if (!/\b(toast|message|snackbar)\b/i.test(line) || !/\b(log(?:ged)? ?out|sign(?:ed)? ?out)\b/i.test(line)) continue;
+    const quoted = [...line.matchAll(/["“]([^"”]{4,80})["”]/g)].map((m) => m[1].trim()).filter((q) => !LOGOUT_WORD.test(q));
+    if (quoted.length) {
+      logoutMessage = quoted[quoted.length - 1];
+      break;
+    }
+  }
+  return { afterLogin, afterForgot, afterLogout, dialogText: dialogText.slice(0, 6), logoutMessage };
+}
+
+/** Story section headings (any story template), not on-screen text. */
+export const STORY_SECTION =
+  /^(story|user story|description|summary|pre ?conditions?|acceptance criteria|business logics?|business rules?|error & validations?|errors? and validations?|validations?|placeholder text|ctas?|buttons?|notes?|test data|out of scope|assumptions?)$/i;
+/** A stand-in for a link in story text ("Website URL", "[Web URL]"), not copy the app shows. */
+export const STORY_PLACEHOLDER = /^\[?(website|web|landing page|site|app|store|play store|app store)\s*(url|link)\]?$/i;
+/** A tracker key such as ABC-123 on its own line. */
+const TICKET_KEY = /^[A-Z][A-Z0-9]+-\d+$/;
+/** Actions that the login / logout journeys exercise themselves. */
+const AUTH_ACTION = /^(log ?in|sign ?in|log ?out|sign ?out|cancel|ok|yes|no|submit|continue)$/i;
+
+/**
+ * Labels a login-type screen check should look for: the plan's labels minus the pop-up copy and the screens the
+ * story only names as destinations. Shared by the mobile and web runs.
+ */
+export function screenLabelsToCheck(plan: StoryPlan, surface: "app" | "web") {
+  const dialog = new Set(plan.expect.dialogText.map((line) => line.toLowerCase()));
+  return (surface === "web" ? plan.webUiLabels : plan.uiLabels).filter((label) => !dialog.has(label.toLowerCase())).slice(0, 12);
+}
+
+/**
+ * Whether a story label is on screen: exact (see storyLabelVisible), else every meaningful word of it is there.
+ * "Create an account" matches "Create a … Account"; field labels like "Email/Phone Number" match either part.
+ */
+export function storyLabelRoughlyVisible(haystack: string, label: string) {
+  if (storyLabelVisible(haystack, label)) return true;
+  const words = label.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter((w) => w.length > 2 && !/^(the|and|for|you|your|with)$/.test(w));
+  const text = ` ${haystack.toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
+  return words.length > 0 && words.every((w) => text.includes(` ${w} `) || text.includes(` ${w}s `));
+}
+
+/** What an empty Screen path should still test, from story headings and any detail that is present. */
+export function buildStoryPlan(story: string, criteria: string): StoryPlan {
+  const text = `${story}\n${criteria}`;
+  const journeys = inferStoryJourneys(story, criteria);
+  const messages = storyMessageClaims(story, criteria);
+  const checks: StoryCheck[] = [];
+  const add = (check: StoryCheck) => {
+    if (!checks.includes(check)) checks.push(check);
+  };
+  const login = journeys.includes("login") || journeys.includes("login-logout");
+  const logout = journeys.includes("logout") || journeys.includes("login-logout");
+  if (login) {
+    add("login-ui");
+    add("password-toggle");
+  }
+  if (login && /\b(enabled once|both (?:the )?fields|correctly fill)/i.test(text)) add("login-button");
+  if (login && /\b(clicked outside|click(?:ed)? outside|no data entered|is required)\b/i.test(text)) add("blur-required");
+  if (login && /\b(phone number|valid phone)\b/i.test(text)) add("invalid-phone");
+  const range = text.match(/between\s+(\d+)\s*(?:to|and|-)\s*(\d+)\s*characters/i) || text.match(/(\d+)\s*(?:to|-)\s*(\d+)\s*characters/i);
+  const lessThan = text.match(/less than\s+(\d+)\s*characters/i);
+  const passwordMin = range ? Number(range[1]) : lessThan ? Number(lessThan[1]) : null;
+  const passwordMax = range ? Number(range[2]) : null;
+  if (login && (passwordMin || /\bpassword\b[\s\S]{0,80}\bcharacters\b/i.test(text))) add("password-length");
+  if (login && /\b(create (?:an |a )?account|register|sign ?up|didn.?t have an account)\b/i.test(text)) add("create-account");
+  if (logout) add("logout-dialog");
+
+  // Labels: short bullet lines and quoted copy. Generic rules only:
+  //  - section headings, placeholders ("Website URL"), and non-text parts (logo, icon) are not labels;
+  //  - Preconditions describe how the user got here, not this screen;
+  //  - a screen named only as a redirect target ("redirected to the Home screen") is another screen;
+  //  - lines under "For Web" / "For App" belong to that surface only.
+  const actionsHere = extractStoryActions(story, criteria);
+  const bulletLabels = new Set(
+    text.split(/\n+/).map((line) => plainLine(line).replace(/[:.]+$/, "").trim().toLowerCase()).filter(Boolean),
+  );
+  const elsewhere = new Set(
+    actionsHere
+      .flatMap((a) => [a.kind === "reach" ? a.text : "", a.expect ?? ""])
+      .filter((name) => name && !bulletLabels.has(name.toLowerCase()))
+      .map((name) => name.toLowerCase()),
+  );
+  const labels: { label: string; surface?: "app" | "web" }[] = [];
+  const pushLabel = (raw: string, surface?: "app" | "web") => {
+    const label = plainLine(raw).replace(/[:.]+$/, "").trim();
+    if (label.length < 3 || label.length > 48) return;
+    if (/\b(required|invalid|must be|credentials|internet)\b/i.test(label)) return;
+    if (STORY_SECTION.test(label) || STORY_PLACEHOLDER.test(label) || AUTH_ACTION.test(label)) return;
+    if (TICKET_KEY.test(label)) return;
+    if (/\b(logo|icon|image|illustration|banner|avatar)\b/i.test(label)) return;
+    if (elsewhere.has(label.toLowerCase())) return;
+    if (!labels.some((item) => item.label.toLowerCase() === label.toLowerCase())) labels.push({ label, surface });
+  };
+  let section = "";
+  let surface: "app" | "web" | undefined;
+  for (const line of text.split(/\n+/)) {
+    const head = plainLine(line).replace(/[:.]+$/, "").trim();
+    if (/^for app$/i.test(head)) { surface = "app"; continue; }
+    if (/^for web$/i.test(head)) { surface = "web"; continue; }
+    if (STORY_SECTION.test(head)) {
+      section = head.toLowerCase();
+      surface = undefined;
+      continue;
+    }
+    // Preconditions say how the user got here; validation / business sections name fields and rules, not copy.
+    if (/^(pre ?conditions?|error|errors? and|validations?|business|notes?|test data|out of scope|assumptions?)/.test(section)) continue;
+    if (/\b(redirect|opens the)\b/i.test(line)) continue;
+    for (const match of line.matchAll(/["“]([^"”]{3,48})["”]/g)) pushLabel(match[1], surface);
+    if (looksLikeUiLabel(head)) pushLabel(head, surface);
+  }
+  const notMessage = (label: string) => !messages.some((message) => message.toLowerCase() === label.toLowerCase());
+  const uiLabels = labels.filter((item) => item.surface !== "web").map((item) => item.label).filter(notMessage);
+  const webUiLabels = labels.filter((item) => item.surface !== "app").map((item) => item.label).filter(notMessage);
+
+  const unexercised: string[] = [];
+  if (/\b(no internet|offline|internet connection)\b/i.test(text)) {
+    unexercised.push("No-internet login error needs the device offline, so this run does not switch the network off.");
+  }
+  if (/\bback button\b/i.test(text) && /\b(privacy|consent|first[- ]time|exits? the app)\b/i.test(text)) {
+    unexercised.push("Back-button behaviour from the first-time consent screen named in the story needs that starting state.");
+  }
+  if (/\b(complete your account setup|finish setup|before logging in)\b/i.test(text)) {
+    unexercised.push("Incomplete web account setup needs a special account, so the normal test login does not cover it.");
+  }
+
+  return {
+    expect: journeyExpectations(story, criteria),
+    journeys,
+    checks,
+    uiLabels: uiLabels.slice(0, 16),
+    webUiLabels: webUiLabels.slice(0, 16),
+    messages,
+    passwordMin,
+    passwordMax,
+    unexercised,
+    qualityNotes: storyQualityNotes(story, criteria),
+  };
+}
+
+/** Story copy can be split across nodes, and apps often say Log in where the story says Sign in. */
+export function storyLabelVisible(haystack: string, label: string) {
+  const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const text = norm(haystack);
+  const want = norm(label);
+  if (!want) return false;
+  if (text.includes(want)) return true;
+  const asLogin = want.replace(/\bsign in\b/g, "log in");
+  const asSignIn = want.replace(/\blog in\b/g, "sign in");
+  if (asLogin !== want && text.includes(asLogin)) return true;
+  if (asSignIn !== want && text.includes(asSignIn)) return true;
+  if (/\bemail\b/.test(want) && /\bphone\b/.test(want) && (/\bemail\b/.test(text) || /\bphone\b/.test(text))) return true;
+  return false;
+}
+
+/** Whether a story message was seen, contradicted by a check that ran, or never reached. */
+export function storyClaimOutcome(claim: string, observed: string, ranChecks: string): "seen" | "missing" | "not-run" {
+  if (observed.toLowerCase().includes(claim.toLowerCase())) return "seen";
+  const ran = ranChecks.toLowerCase();
+  const claimText = claim.toLowerCase();
+  if (/\b(internet|offline)\b/.test(claimText) || /\b(account setup|finish setup)\b/.test(claimText)) return "not-run";
+  if (/\brequired\b/.test(claimText) && /\b(empty|blur|required|validation)\b/.test(ran)) return "missing";
+  if (/\bvalid email\b/.test(claimText) && /\b(invalid email|email format|bad-email)\b/.test(ran)) return "missing";
+  if (/\bvalid phone\b/.test(claimText) && /\bphone\b/.test(ran)) return "missing";
+  if (/\b(character|between)\b/.test(claimText) && /\b(password length|short password)\b/.test(ran)) return "missing";
+  if (/\b(invalid credentials|incorrect)\b/.test(claimText) && /\b(wrong password|invalid credential)\b/.test(ran)) return "missing";
+  if (/\blogged out\b/.test(claimText) && /\b(logout|logged out)\b/.test(ran)) return "missing";
+  return "not-run";
+}
+
+/** Story lines that look cut off, mistyped, or unlike a normal precondition. */
+export function storyQualityNotes(story: string, criteria: string): string[] {
+  const notes: string[] = [];
+  const text = `${story}\n${criteria}`;
+  for (const line of text.split(/\n+/)) {
+    const raw = plainLine(line);
+    if (raw.length < 12) continue;
+    if (/^[a-z]\s+the\b/.test(raw)) notes.push(`Incomplete line: "${raw.slice(0, 140)}"`);
+    else if (/\b(less|more|fewer|greater|longer|shorter)\b[^.]*\bthan\b[^.]*\bthan (a|an|the|user|it|this)\b/i.test(raw)) notes.push(`Story says "than" where the sentence needs "then": "${raw.slice(0, 120)}"`);
+  }
+  if (story.trim() && !criteria.trim() && !/\b(acceptance criteria|error|toast|redirect)/i.test(story)) {
+    notes.push("The story has little acceptance detail, so the run used the headings for a minimum end-to-end check.");
+  }
+  return [...new Set(notes)].slice(0, 8);
+}

@@ -16,7 +16,7 @@ import {
   type SectionApi,
 } from "@/lib/api-collection";
 import { parseSpec } from "@/lib/openapi";
-import { hasLoginCredentials, parsePath, pathNeedsTestAccount } from "@/lib/flow";
+import { hasLoginCredentials, parsePath, pathNeedsTestAccount, serializeStoryBundle } from "@/lib/flow";
 import { rm } from "node:fs/promises";
 import { apkPath, runDir } from "@/lib/storage";
 import { iosAppDir } from "@/lib/ios";
@@ -505,6 +505,7 @@ export async function readJiraStory(moduleId: string, link: string): Promise<Jir
         story: story.story,
         acceptanceCriteria: story.acceptanceCriteria,
         testData,
+        storyBundle: serializeStoryBundle([{ storyKey: story.key, story: story.story, acceptanceCriteria: story.acceptanceCriteria }]),
       },
     });
     revalidatePath(`/modules/${moduleId}`);
@@ -634,6 +635,18 @@ export async function importStoryFiles(moduleId: string, fd: FormData): Promise<
         sourceFile: sourceFiles[i],
       };
     }
+    const bundled = listed.filter(Boolean).map((story) => ({
+      name: story.name,
+      storyKey: story.storyKey,
+      story: story.story,
+      acceptanceCriteria: story.acceptanceCriteria,
+    }));
+    if (bundled.length) {
+      await db.module.update({
+        where: { id: mod.id },
+        data: { storyBundle: serializeStoryBundle(bundled) },
+      });
+    }
     revalidatePath(`/modules/${moduleId}`);
     revalidatePath("/", "layout");
     const read = stories.length > 1 ? `Read ${stories.length} stories.` : primary?.storyKey ? `Read ${primary.storyKey}.` : "Read the story from your file.";
@@ -679,7 +692,7 @@ export async function clearModuleStory(moduleId: string): Promise<{ ok: boolean;
   if (!mod) return { ok: false, message: "That module no longer exists." };
   await db.module.update({
     where: { id: moduleId },
-    data: { storyKey: null, story: "", acceptanceCriteria: "" },
+    data: { storyKey: null, story: "", acceptanceCriteria: "", storyBundle: "" },
   });
   revalidatePath(`/modules/${moduleId}`);
   return { ok: true, message: "Cleared the story from this module." };

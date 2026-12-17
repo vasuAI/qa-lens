@@ -884,7 +884,7 @@ export async function runFunctionalTests(
         });
       } else {
       let n = 0;
-      for (const intent of intents.slice(0, 8)) {
+      for (const intent of intents.slice(0, 16)) {
         n += 1;
         const hit = findLabel(nodes, intent.text);
         if (intent.kind === "see" || intent.kind === "keyword") {
@@ -894,12 +894,14 @@ export async function runFunctionalTests(
               id: `story-see-${n}`,
               screen: screen.title,
               title: `Story point visible ("${intent.text}")`,
-              status: hit ? "PASS" : "SKIP",
+              status: hit ? "PASS" : intent.kind === "see" ? "FAIL" : "SKIP",
               expected: `Label or control mentioning "${intent.text}" on or near the destination`,
-              actual: hit ? "Found on screen" : "Not found on this screen (skipped)",
+              actual: hit ? "Found on screen" : intent.kind === "see" ? "Not found on this screen" : "Not found on this screen (skipped)",
               file,
             },
-            undefined,
+            !hit && intent.kind === "see"
+              ? { severity: "MAJOR", category: "UI", confidence: 70, reasoning: "The story says this point is on the screen, and it was not visible." }
+              : undefined,
             routeSteps,
           );
           continue;

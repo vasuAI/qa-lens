@@ -158,7 +158,16 @@ export async function loginHere(c: PathCtx): Promise<{ ok: boolean; why?: string
   }
 
   nodes = await stable(c);
-  const pw2 = nodes.find((n) => n.editable && (n.password || n.bounds[1] === pw.bounds[1]))!;
+  // The layout can shift a few pixels after the keyboard closes, and a shown password (eye icon) is a plain
+  // text field, so find the password field again by type, then label, then position below the email field.
+  const emailRow = nodes.find((n) => n.editable && !n.password && Math.abs(n.bounds[1] - user.bounds[1]) < 24);
+  const pw2 =
+    nodes.find((n) => n.editable && n.password) ??
+    nodes.find((n) => n.editable && n !== emailRow && PASSWORD_HINT.test(`${n.text} ${n.desc} ${n.id} ${labelAbove(nodes, n)}`)) ??
+    nodes
+      .filter((n) => n.editable && n !== emailRow && n.bounds[1] > (emailRow ?? user).bounds[1])
+      .sort((a, b) => Math.abs(a.bounds[1] - pw.bounds[1]) - Math.abs(b.bounds[1] - pw.bounds[1]))[0];
+  if (!pw2) return { ok: false, why: "Password field disappeared after typing the email" };
   await typeInto(c, pw2, acc.password);
   nodes = await stable(c);
   const btn = loginButton(nodes);

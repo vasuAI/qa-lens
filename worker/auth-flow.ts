@@ -12,7 +12,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { center, sleep, type UiNode } from "../src/lib/android";
-import { EMAIL_HINT, resolveBuiltInFromCustomTarget, type AuthFlowName } from "../src/lib/flow";
+import { EMAIL_HINT, resolveBuiltInFromCustomTarget, storyLabelVisible, type AuthFlowName, type JourneyExpect } from "../src/lib/flow";
 import {
   findAnyLabelWithScroll,
   findOnScreenWithScroll,
@@ -31,7 +31,44 @@ export type AuthFlowResult = {
   file?: string;
 };
 
-type FlowOpts = { dir: string; screenTitle: (nodes: UiNode[]) => string; note: (line: string) => Promise<void> };
+type FlowOpts = {
+  dir: string;
+  screenTitle: (nodes: UiNode[]) => string;
+  note: (line: string) => Promise<void>;
+  /** Outcomes the uploaded story names (where Log in leads, pop-up copy, logout message). */
+  expect?: JourneyExpect;
+};
+
+/** All visible copy, top to bottom, so split labels still match the story wording. */
+const screenText = (nodes: UiNode[]) =>
+  [...nodes]
+    .sort((a, b) => a.bounds[1] - b.bounds[1] || a.bounds[0] - b.bounds[0])
+    .map((n) => `${n.text} ${n.desc}`.trim())
+    .filter(Boolean)
+    .join(" ");
+
+/** Whether the screen is the one the story names: its title, a visible label, or a selected tab. */
+function onNamedScreen(nodes: UiNode[], name: string, title: string) {
+  const want = name.replace(/\s+(screen|page)$/i, "").trim();
+  if (!want) return true;
+  if (title.toLowerCase().includes(want.toLowerCase())) return true;
+  if (/^(log ?in|sign ?in)$/i.test(want) && looksLoggedOut(nodes)) return true;
+  return storyLabelVisible(screenText(nodes), want);
+}
+
+/** Poll for a short-lived toast / snackbar after an action; returns everything seen. */
+async function watchMessages(c: PathCtx, ms = 4000) {
+  const seen = new Set<string>();
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    for (const n of await appNodes(c)) {
+      const t = (n.text || n.desc).trim();
+      if (t) seen.add(t);
+    }
+    await sleep(300);
+  }
+  return [...seen].join(" \n ");
+}
 
 const CANCEL_RE = /^(cancel|no|dismiss|stay|keep me|not now|go back)$/i;
 const CONFIRM_RE = /^(yes|confirm|ok|continue)$/i;
@@ -184,10 +221,29 @@ async function findActionControl(
 }
 
 /** Get onto a login wall with the same short policy (for login / forgot-password only). */
+export async function reachLoginWall(
+  c: PathCtx,
+  note: (line: string) => Promise<void>,
+): Promise<{ ok: true } | { ok: false; why: string }> {
+  return ensureLoginWall(c, { dir: "", screenTitle: () => "", note });
+}
+
 async function ensureLoginWall(
   c: PathCtx,
   opts: FlowOpts,
 ): Promise<{ ok: true } | { ok: false; why: string }> {
+  if (looksLoggedOut(await appNodes(c))) return { ok: true };
+
+  // Nested auth screens such as Forgot password are one Back away from the login wall.
+  await c.device.hideKeyboard().catch(() => {});
+  for (let i = 0; i < 2 && !looksLoggedOut(await appNodes(c)); i++) {
+    const nodes = await appNodes(c);
+    const nested = nodes.some((n) => /\b(forgot|reset|send code|verify)\b/i.test(`${n.text} ${n.desc}`));
+    if (!nested) break;
+    await opts.note("Leaving a nested auth screen to return to login");
+    await c.device.back();
+    await sleep(1200);
+  }
   if (looksLoggedOut(await appNodes(c))) return { ok: true };
 
   await opts.note("Short path to login wall (hubs only — not exploring the app)");
@@ -253,6 +309,22 @@ async function runLoginRecipe(c: PathCtx, opts: FlowOpts, push: ReturnType<typeo
     "Sign in succeeds with Test data credentials",
     login.ok ? "Logged in" : login.why ?? "Login failed",
   );
+  if (login.ok && opts.expect?.afterLogin) {
+    const want = opts.expect.afterLogin;
+    let nodes = await appNodes(c);
+    for (let i = 0; i < 3 && !onNamedScreen(nodes, want, opts.screenTitle(nodes)); i++) {
+      await sleep(1200);
+      nodes = await appNodes(c);
+    }
+    const ok = onNamedScreen(nodes, want, opts.screenTitle(nodes));
+    await push(
+      "flow-login-lands",
+      `Login opens "${want}"`,
+      ok ? "PASS" : "FAIL",
+      `Story: after Log in the user is redirected to "${want}"`,
+      ok ? `On "${want}"` : `Landed on "${opts.screenTitle(nodes) || "an unnamed screen"}"`,
+    );
+  }
   return login.ok ? ({ ok: true as const }) : ({ ok: false as const, why: login.why ?? "Login flow failed", results });
 }
 
@@ -334,6 +406,12 @@ async function runConfirmDialogRecipe(
   await sleep(1800);
   let nodes = await appNodes(c);
   let { cancel, confirm } = findCancelConfirm(nodes, confirmExtra);
+  const dialogCopy = nodes
+    .filter((n) => !n.editable && (n.text || n.desc).trim())
+    .map((n) => (n.text || n.desc).trim())
+    .filter((text) => text.length > 2 && text.length < 80)
+    .slice(0, 8)
+    .join(" · ");
 
   if (sessionLogout && !cancel && !confirm && looksLoggedOut(nodes)) {
     await push(
@@ -434,6 +512,27 @@ async function runConfirmDialogRecipe(
     );
   }
 
+  const storyCopy = sessionLogout ? opts.expect?.dialogText ?? [] : [];
+  if (sessionLogout && (cancel || confirm) && storyCopy.length) {
+    const blob = screenText(nodes);
+    const missing = storyCopy.filter((line) => !storyLabelVisible(blob, line));
+    await push(
+      `${idPrefix}-copy`,
+      `${actionTitle} pop-up text matches the story`,
+      missing.length ? "FAIL" : "PASS",
+      storyCopy.join(" · "),
+      missing.length ? `Not on the pop-up: ${missing.join(" · ")}. Shown: ${dialogCopy}` : dialogCopy,
+    );
+  } else if (sessionLogout && (cancel || confirm) && dialogCopy) {
+    await push(
+      `${idPrefix}-copy`,
+      `${actionTitle} confirmation text`,
+      "PASS",
+      "Confirm dialog shows its question and actions",
+      dialogCopy,
+    );
+  }
+
   if (!confirm && confirmExtra) {
     confirm =
       nodes.find((n) => n.clickable && confirmExtra.test((n.text || n.desc).trim())) ??
@@ -450,17 +549,46 @@ async function runConfirmDialogRecipe(
 
   const beforeConfirm = fingerprint(nodes);
   await c.device.tap(...center(confirm));
-  await sleep(2500);
+  // Toasts disappear in a couple of seconds: watch while the screen settles instead of one late look.
+  const flashed = sessionLogout ? await watchMessages(c, 4000) : (await sleep(2500), "");
   nodes = await appNodes(c);
+
+  if (sessionLogout && opts.expect?.logoutMessage) {
+    const want = opts.expect.logoutMessage;
+    const ok = storyLabelVisible(flashed, want);
+    await push(
+      `${idPrefix}-message`,
+      `"${want}" message after ${actionTitle}`,
+      ok ? "PASS" : "FAIL",
+      `Story: "${want}" is shown after confirming`,
+      ok ? `Shown` : "Message not seen in the 4 s after confirming",
+    );
+  }
+  if (sessionLogout && opts.expect?.afterLogout) {
+    const want = opts.expect.afterLogout;
+    const ok = onNamedScreen(nodes, want, opts.screenTitle(nodes));
+    await push(
+      `${idPrefix}-lands`,
+      `${actionTitle} opens "${want}"`,
+      ok ? "PASS" : "FAIL",
+      `Story: after confirming, the user is redirected to "${want}"`,
+      ok ? `On "${want}"` : `Landed on "${opts.screenTitle(nodes) || "an unnamed screen"}"`,
+    );
+  }
 
   if (sessionLogout) {
     const out = looksLoggedOut(nodes);
+    const afterCopy = nodes
+      .map((n) => (n.text || n.desc).trim())
+      .filter((text) => text && /\b(success|logged out|signed out)\b/i.test(text))
+      .slice(0, 3)
+      .join(" · ");
     await push(
       `${idPrefix}-done`,
       `Confirm ${actionTitle} applied`,
       out ? "PASS" : "FAIL",
       "Login / Sign in wall (or password field) after confirm",
-      out ? "Logged out" : "Still looks logged in",
+      out ? (afterCopy ? `Logged out. ${afterCopy}` : "Logged out") : "Still looks logged in",
     );
     if (!out) return { ok: false as const, why: "Confirm did not log out", results };
     return { ok: true as const, results };
@@ -596,6 +724,17 @@ async function runForgotPasswordRecipe(c: PathCtx, opts: FlowOpts, push: ReturnT
   await c.device.tap(...center(link.node));
   await sleep(2000);
   nodes = await appNodes(c);
+  if (opts.expect?.afterForgot) {
+    const want = opts.expect.afterForgot;
+    const ok = !looksLoggedOut(nodes) && onNamedScreen(nodes, want, opts.screenTitle(nodes));
+    await pushLocal(
+      "flow-forgot-lands",
+      `"${link.label}" opens "${want}"`,
+      ok ? "PASS" : "FAIL",
+      `Story: tapping it redirects to "${want}"`,
+      ok ? `On "${want}"` : `Landed on "${opts.screenTitle(nodes) || "an unnamed screen"}"`,
+    );
+  }
   const emailField =
     nodes.find((n) => n.editable && EMAIL_HINT.test(`${n.text} ${n.desc}`)) ??
     nodes.find((n) => n.editable && !n.password);
@@ -614,11 +753,12 @@ async function runForgotPasswordRecipe(c: PathCtx, opts: FlowOpts, push: ReturnT
   await sleep(400);
   await c.device.type(email);
   await sleep(500);
+  await c.device.hideKeyboard().catch(() => {});
   nodes = await appNodes(c);
 
   const submit =
-    nodes.find((n) => n.clickable && /^(send|reset|submit|continue|next|request)$/i.test((n.text || n.desc).trim())) ??
-    nodes.find((n) => n.clickable && /\b(reset|send|forgot|password)\b/i.test((n.text || n.desc).trim()));
+    nodes.find((n) => /^(send|reset|submit|continue|next|request)\b/i.test((n.text || n.desc).trim())) ??
+    nodes.find((n) => /\b(send code|reset|submit)\b/i.test((n.text || n.desc).trim()));
 
   if (!submit) {
     await pushLocal("flow-forgot-submit", "Submit reset request", "SKIP", "Send / Reset / Submit control", "No submit label matched — typed email only");
@@ -639,6 +779,9 @@ async function runForgotPasswordRecipe(c: PathCtx, opts: FlowOpts, push: ReturnT
     success ? "Success / sent copy visible" : changed ? "UI changed after submit" : "No visible change after submit",
   );
   if (!changed && !success) return { ok: false as const, why: "Forgot-password submit did nothing visible", results: resultsLocal };
+  await c.device.hideKeyboard().catch(() => {});
+  await c.device.back();
+  await sleep(1000);
   return { ok: true as const, results: resultsLocal };
 }
 
