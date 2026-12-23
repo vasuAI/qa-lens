@@ -60,10 +60,38 @@ export class Device {
     return this.adb(["shell", cmd], { timeoutMs });
   }
 
-  async install(apk: string) {
+  async install(apk: string, pkg?: string) {
     // -r replace, -g grant runtime permissions so permission dialogs do not block the crawl
-    const out = await this.adb(["install", "-r", "-g", apk], { timeoutMs: 180_000 });
-    if (!/Success/.test(out)) throw new Error(`APK install failed: ${out.trim().slice(-300)}`);
+    const once = async (timeoutMs: number) => {
+      try {
+        const out = await this.adb(["install", "-r", "-g", apk], { timeoutMs });
+        return /Success/.test(out) ? null : out.trim().slice(-300);
+      } catch (err) {
+        const e = err as { killed?: boolean; stderr?: string; message: string };
+        if (e.killed) return `timed out after ${timeoutMs / 1000}s (the emulator or this computer is too busy)`;
+        return (e.stderr || e.message).trim().slice(-300);
+      }
+    };
+    const first = await once(180_000);
+    if (!first) return;
+    // A busy or restarting emulator, or a nearly full /data, makes installs hang or fail. Wait for the
+    // package manager, drop the old copy to free space (the app is reset after install anyway), then try once more.
+    console.warn(`[android] install failed (${first}); retrying`);
+    await this.waitForPackageManager(120_000);
+    if (pkg) await this.adb(["uninstall", pkg], { timeoutMs: 120_000 }).catch(() => {});
+    const second = await once(300_000);
+    if (second) throw new Error(`APK install failed twice: ${second}`);
+  }
+
+  /** Android's package manager restarts with the system; commands fail until it answers again. */
+  async waitForPackageManager(maxMs: number) {
+    const until = Date.now() + maxMs;
+    while (Date.now() < until) {
+      const ok = await this.shell("pm path android", 15_000).then((o) => o.includes("package:")).catch(() => false);
+      if (ok) return true;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    return false;
   }
 
   /** Cold-starts the app and returns Android's own launch time in ms. */
@@ -76,8 +104,30 @@ export class Device {
     return t ? Number(t) : null;
   }
 
+  /**
+   * A busy computer or a restarting emulator can stall one capture for a long time.
+   * Retry with longer waits instead of failing the whole run on one slow picture.
+   */
   async screenshot(): Promise<Buffer> {
-    return (await this.adb(["exec-out", "screencap", "-p"], { binary: true })) as unknown as Buffer;
+    let last: unknown;
+    for (const [i, timeoutMs] of [30_000, 60_000, 90_000].entries()) {
+      try {
+        const png = (await this.adb(["exec-out", "screencap", "-p"], { binary: true, timeoutMs })) as unknown as Buffer;
+        // A real PNG starts with \x89PNG; an empty or broken capture is retried.
+        if (png.length > 1000 && png[0] === 0x89) return png;
+        last = new Error(`screenshot was empty (${png.length} bytes)`);
+      } catch (err) {
+        last = err;
+      }
+      console.warn(`[android] screenshot attempt ${i + 1} failed; retrying`);
+      await this.waitForPackageManager(60_000);
+    }
+    const e = last as { killed?: boolean; message?: string };
+    throw new Error(
+      e?.killed
+        ? "Could not take a screenshot: the emulator did not answer for 3 minutes (this computer or the emulator is too busy)"
+        : `Could not take a screenshot: ${e?.message ?? last}`,
+    );
   }
 
   /** Accessibility tree. The emulator often refuses a dump until the screen is idle, so retry. */
@@ -228,6 +278,9 @@ export type UiNode = {
   password: boolean; // secure text entry (dots)
   enabled: boolean;
   bounds: [number, number, number, number];
+  /** Placeholder / hint text (Android `hint`); read by screen readers as the field's name. */
+  hint?: string;
+  focusable?: boolean;
 };
 
 export function parseUi(xml: string): UiNode[] {
@@ -248,6 +301,8 @@ export function parseUi(xml: string): UiNode[] {
       enabled: a("enabled") !== "false",
       editable: /EditText/.test(cls),
       bounds: [Number(b[1]), Number(b[2]), Number(b[3]), Number(b[4])],
+      hint: a("hint"),
+      focusable: a("focusable") === "true",
     });
   }
   return nodes;
@@ -267,7 +322,7 @@ export interface MobileDevice {
   platform: "Android" | "iOS";
   describe(): Promise<string>;
   prepare(): Promise<void>;
-  install(): Promise<void>;
+  install(keepData?: boolean): Promise<void>;
   /** Fresh state, as after a new install. */
   resetApp(): Promise<void>;
   /** Starts the app; returns the launch time in ms when known. */
@@ -288,6 +343,8 @@ export interface MobileDevice {
   foreground(): Promise<{ pkg: string; activity: string; window: string }>;
   pid(): Promise<string>;
   density(): Promise<number>;
+  /** Accessibility scan: system text size bigger than normal (true) or back to normal (false). */
+  setLargeText(on: boolean): Promise<void>;
   clearLogs(): Promise<void>;
   crashLog(): Promise<string>;
   errorLog(): Promise<string>;
@@ -306,7 +363,11 @@ export class AndroidApp implements MobileDevice {
     return `${model} · Android ${os} (${this.device.serial})`;
   }
   prepare = () => this.device.prepare();
-  install = () => this.device.install(this.app.apk);
+  setLargeText = async (on: boolean) => {
+    await this.device.shell(`settings put system font_scale ${on ? 1.3 : 1.0}`);
+  };
+  // On a failed install the retry uninstalls first to free space, unless the app's data (login) must be kept.
+  install = (keepData = false) => this.device.install(this.app.apk, keepData ? undefined : this.app.pkg);
   resetApp = async () => {
     // Right after an install the package manager can still be busy; retry before giving up.
     for (let i = 1; ; i++) {

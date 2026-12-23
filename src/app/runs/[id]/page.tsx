@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
@@ -5,7 +7,7 @@ import type { Severity } from "@prisma/client";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { compareCouldNotFinish, figmaCompareShortReason, hasAttachedFigmaCompare, latestFigmaCompareLog } from "@/lib/figma-compare";
-import { runFileUrl } from "@/lib/storage";
+import { runDir, runFileUrl } from "@/lib/storage";
 import { REVIEW_THRESHOLD } from "@/lib/ui";
 import { AutoRefresh } from "@/app/modules/[id]/client";
 import { RunControls } from "@/app/modules/[id]/run-controls";
@@ -15,7 +17,7 @@ import { LoadResults } from "./load-view";
 type Step = { n: number; file: string; action: string; screen: string; url?: string; loadMs?: number | null };
 type FnResult = { id: string; screen: string; title: string; status: "PASS" | "FAIL" | "SKIP"; expected: string; actual: string; file?: string };
 
-const AGENT_NAME: Record<string, string> = { Mobile: "Android", iOS: "iOS", Web: "Web", API: "API", "API load": "API load test", Design: "Figma compare (Android)", "iOS design": "Figma compare (iOS)", "Web design": "Figma compare (web)" };
+const AGENT_NAME: Record<string, string> = { Accessibility: "Accessibility (Android)", "iOS accessibility": "Accessibility (iOS)", Mobile: "Android", iOS: "iOS", Web: "Web", API: "API", "API load": "API load test", Design: "Figma compare (Android)", "iOS design": "Figma compare (iOS)", "Web design": "Figma compare (web)" };
 const COMPARE_OF: Record<string, string> = { Mobile: "Design", iOS: "iOS design", Web: "Web design" };
 // Weekday and date chips: tapping through them is rarely what a test is about.
 const DATE_TAP = /^Tap "(mon|tue|wed|thu|fri|sat|sun)[a-z]*,? ?\d{0,2}"$|^Tap "\d{1,2}"$/i;
@@ -128,6 +130,8 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
   const skipped = results.filter((r) => r.status === "SKIP").length;
   const sevCount = (list: { severity: Severity }[]) => SEV_ORDER.map((s) => [s, list.filter((i) => i.severity === s).length] as const).filter(([, n]) => n);
   const runLabel = AGENT_NAME[run.agent] ?? run.agent;
+  const A11Y_REPORT = "accessibility-report.pdf";
+  const a11yReport = (run.agent === "Accessibility" || run.agent === "iOS accessibility") && existsSync(path.join(runDir(run.id), A11Y_REPORT)) ? runFileUrl(run.id, A11Y_REPORT) : null;
   const statusBadge =
     run.status === "DONE"
       ? "b-ok"
@@ -178,6 +182,11 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <RunControls runId={run.id} moduleId={mod.id} status={run.status} canPause={!isLoad} />
+          {a11yReport && (
+            <a href={a11yReport} target="_blank" rel="noreferrer" download className="btn btn-primary">
+              Download PDF report
+            </a>
+          )}
           <Link href={`/modules/${mod.id}?tab=run`} className="btn">
             All runs
           </Link>
