@@ -1,5 +1,6 @@
 "use server";
 
+import { queueLoadRun } from "@/lib/load-runs";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import type { CaseStatus, IssueStatus, Severity } from "@prisma/client";
@@ -16,6 +17,7 @@ import {
   type SectionApi,
 } from "@/lib/api-collection";
 import { parseSpec } from "@/lib/openapi";
+import { normaliseLoadSettings, parseFlow } from "@/lib/load";
 import { hasLoginCredentials, parsePath, parseStoryBundle, pathNeedsTestAccount, serializeStoryBundle, type BundledStory } from "@/lib/flow";
 import { rm } from "node:fs/promises";
 import { apkPath, runDir } from "@/lib/storage";
@@ -105,6 +107,12 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
     }
     const endpoints = parseSpec(apiSpec);
     if (apiBaseUrl) new URL(apiBaseUrl);
+    // Load test settings live on the API tab; a form without them (older page) keeps what is saved.
+    const apiLoad = fd.has("loadPreset") ? loadSettingsFrom(fd) : undefined;
+    if (apiLoad) {
+      const flow = parseFlow(apiLoad.flow);
+      if (flow.errors.length) return { ok: false, message: flow.errors[0] };
+    }
     if (figmaUrl && !/^https:\/\/(www\.)?figma\.com\/(design|file|proto)\//.test(figmaUrl)) {
       return { ok: false, message: "Figma link should look like https://www.figma.com/design/…" };
     }
@@ -119,6 +127,7 @@ export async function saveInputs(_prev: SaveState, fd: FormData): Promise<SaveSt
         apiBaseUrl,
         apiAuthHeader: str(fd, "apiAuthHeader"),
         apiParams: str(fd, "apiParams"),
+        ...(apiLoad ? { apiLoad: JSON.stringify(apiLoad) } : {}),
         figmaUrl,
         webUrl,
         targetPath,
@@ -331,7 +340,34 @@ export async function startApiRun(fd: FormData) {
   await requireUser("QA");
   const moduleId = str(fd, "moduleId");
   const run = await db.run.create({ data: { moduleId, agent: "API" } });
-  await enqueue(QUEUES.runApiAgent, { runId: run.id, moduleId });
+  await enqueue(QUEUES.runApiAgent, { runId: run.id, moduleId, security: fd.get("securityChecks") === "on" });
+  redirect(`/modules/${moduleId}?tab=run`);
+}
+
+function loadSettingsFrom(fd: FormData) {
+  return normaliseLoadSettings({
+    preset: str(fd, "loadPreset"),
+    users: str(fd, "loadUsers"),
+    minutes: str(fd, "loadMinutes"),
+    p95Ms: str(fd, "loadP95Ms"),
+    errorPct: str(fd, "loadErrorPct"),
+    thinkMs: str(fd, "loadThinkMs"),
+    includeWrites: fd.get("loadIncludeWrites") === "on",
+    writeEndpoints: fd.getAll("loadWriteEndpoints").map(String),
+    cleanup: fd.get("loadCleanup") === "on",
+    engine: str(fd, "loadEngine"),
+    testUsers: String(fd.get("loadTestUsers") ?? "").trim(),
+    flow: String(fd.get("loadFlow") ?? "").trim(),
+    approvedBy: str(fd, "loadApprovedBy"),
+    window: str(fd, "loadWindow"),
+  });
+}
+
+/** Starts an API load test with the module's saved load settings; the Run card may pick another preset. */
+export async function startApiLoadRun(fd: FormData) {
+  await requireUser("QA");
+  const moduleId = str(fd, "moduleId");
+  if (!(await queueLoadRun(moduleId, str(fd, "preset")))) return;
   redirect(`/modules/${moduleId}?tab=run`);
 }
 

@@ -8,10 +8,12 @@ export const QUEUES = {
   runWebAgent: "run-web-agent",
   runWebDesign: "run-web-design",
   runIosAgent: "run-ios-agent",
+  runApiLoad: "run-api-load",
 } as const;
 
 export type GenerateCasesJob = { jobId: string; moduleId: string };
-export type RunApiAgentJob = { runId: string; moduleId: string };
+export type RunApiAgentJob = { runId: string; moduleId: string; /** Contract and security checks after the functional checks. Default on. */ security?: boolean };
+export type RunApiLoadJob = { runId: string; moduleId: string; preset?: "smoke" | "load" | "stress" | "spike" | "soak" };
 export type RunMobileAgentJob = {
   runId: string;
   moduleId: string;
@@ -43,7 +45,7 @@ export function getBoss(): Promise<PgBoss> {
   return globalForBoss.boss;
 }
 
-export async function enqueue(name: string, data: object) {
+export async function enqueue(name: string, data: object, options?: { expireInSeconds?: number; retryLimit?: number }) {
   const boss = await getBoss();
-  await boss.send(name, data);
+  await boss.send(name, data, options ?? {});
 }

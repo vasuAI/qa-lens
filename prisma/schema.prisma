@@ -29,6 +29,8 @@ model Module {
   apiAuthHeader      String     @default("")
   // Extra body/query params for the API agent (one key: value per line), separate from auth headers
   apiParams          String     @default("")
+  // API load test settings (JSON, see src/lib/load.ts): preset, users, limits, test users, flow
+  apiLoad            String     @default("")
   testData           String     @default("")
   // Mobile build (Android APK), stored under STORAGE_DIR/apks
   apkFile            String     @default("")

@@ -8,6 +8,9 @@ export type CollectedRequest = {
   path: string;
   body: string;
   summary: string;
+  /** OpenAPI only: the operation's responses (refs resolved) and parameters, kept so contract checks and load tests can use them. */
+  responses?: Record<string, unknown>;
+  parameters?: unknown[];
 };
 
 export type ApiCollection = {
@@ -126,6 +129,10 @@ function fromOpenApi(root: Json): ApiCollection {
       const op = asObj(asObj(item)[method]);
       if (!Object.keys(op).length) continue;
       const tags = Array.isArray(op.tags) ? op.tags.map(String).filter(Boolean) : [];
+      const params = [
+        ...(Array.isArray(asObj(item).parameters) ? (asObj(item).parameters as unknown[]) : []),
+        ...(Array.isArray(op.parameters) ? op.parameters : []),
+      ].map((param) => resolveRefs(param, root));
       const json = asObj(asObj(asObj(op.requestBody).content)["application/json"]);
       let body = "";
       if (json.example !== undefined) body = JSON.stringify(json.example);
@@ -143,6 +150,8 @@ function fromOpenApi(root: Json): ApiCollection {
         path,
         body,
         summary: String(op.summary ?? ""),
+        ...(Object.keys(asObj(op.responses)).length ? { responses: asObj(resolveRefs(op.responses, root)) } : {}),
+        ...(params.length ? { parameters: params } : {}),
       });
     }
   }
@@ -356,7 +365,8 @@ export function collectionToSpec(requests: CollectedRequest[]) {
     const operation: Record<string, unknown> = {
       summary: request.summary || request.name,
       tags: request.section ? [request.section] : [],
-      responses: { "200": { description: "Success" } },
+      responses: request.responses && Object.keys(request.responses).length ? request.responses : { "200": { description: "Success" } },
+      ...(request.parameters?.length ? { parameters: request.parameters } : {}),
     };
     if (request.body.trim()) {
       let example: unknown = request.body;

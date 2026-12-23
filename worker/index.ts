@@ -5,6 +5,7 @@ import {
   QUEUES,
   type GenerateCasesJob,
   type RunApiAgentJob,
+  type RunApiLoadJob,
   type RunMobileAgentJob,
   type RunDesignCompareJob,
   type RunWebAgentJob,
@@ -24,6 +25,10 @@ import {
   type CheckResult,
 } from "../src/lib/ai";
 import { honourRunControl, isRunStoppedError, RunStoppedError } from "./run-control";
+import { runApiLoad } from "./api-load";
+import { killAllEngines } from "./load-engines";
+import { runSecurityChecks, type SecurityFinding } from "./api-security";
+import { checkContract, endpointFor } from "../src/lib/contract";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -122,7 +127,7 @@ async function executeCheck(baseUrl: string, authHeader: string, check: ApiCheck
   }
 }
 
-async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
+async function handleRunApiAgent({ runId, moduleId, security }: RunApiAgentJob) {
   const log: string[] = [];
   const note = async (line: string, data: Prisma.RunUpdateInput = {}) => {
     log.push(`${new Date().toISOString().slice(11, 19)}  ${line}`);
@@ -200,6 +205,42 @@ async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
       });
     }
 
+    // Contract: every 2xx response against the schema the spec documents for it (no AI involved).
+    const contract: SecurityFinding[] = [];
+    const contractSeen = new Set<string>();
+    let contractChecked = 0;
+    for (const r of results) {
+      if (r.status === null || r.status < 200 || r.status >= 300) continue;
+      const endpoint = endpointFor(endpoints, r.method, r.path);
+      if (!endpoint?.responseSchemas) continue;
+      contractChecked++;
+      const problem = checkContract(endpoint, r.status, r.responseBody);
+      const key = `${endpoint.method} ${endpoint.path} ${r.status}`;
+      if (!problem || contractSeen.has(key)) continue;
+      contractSeen.add(key);
+      contract.push({
+        title: `${endpoint.method} ${endpoint.path} response does not match the spec: ${problem.problems[0]}`,
+        severity: "MAJOR",
+        category: "Contract",
+        expected: `The ${r.status} response matches the schema in the API spec`,
+        actual: problem.problems.join("\n"),
+        confidence: 90,
+        reasoning: "Checked field by field against the response schema in the OpenAPI spec. Apps that read the missing or retyped fields can break.",
+        request: `${r.method} ${r.path}\n${prettyJson(r.body)}`,
+        response: `HTTP ${r.status} · ${r.durationMs}ms\n${prettyJson(r.responseBody).slice(0, 4000)}`,
+      });
+    }
+    if (contractChecked) await note(`Contract: ${contractChecked} responses checked against the spec, ${contract.length} mismatch${contract.length === 1 ? "" : "es"}`);
+    else await note("Contract: the spec has no response schemas, so responses are not checked against it");
+
+    let secure: SecurityFinding[] = [];
+    if (security !== false) {
+      await honourRunControl(runId);
+      const sec = await runSecurityChecks(mod, endpoints, (line) => note(line));
+      secure = sec.findings;
+      await note(`Security checks: ${sec.ran} requests, ${secure.length} finding${secure.length === 1 ? "" : "s"}`);
+    }
+
     await note("Reviewing results");
     const findings = (await judgeApiResults(results)).filter((f) => f.isIssue);
     const replaced = await db.issue.deleteMany({ where: { moduleId, surface: "API", status: "OPEN", runId: { not: runId } } });
@@ -240,7 +281,27 @@ async function handleRunApiAgent({ runId, moduleId }: RunApiAgentJob) {
         },
       });
     }
-    await note(`Done: ${findings.length} issues found`, { status: "DONE", finishedAt: new Date() });
+    for (const f of [...contract, ...secure]) {
+      n += 1;
+      await db.issue.create({
+        data: {
+          moduleId,
+          runId,
+          code: code(n),
+          title: f.title,
+          severity: f.severity,
+          category: f.category,
+          surface: "API",
+          expected: f.expected,
+          actual: f.actual,
+          steps: [`Send ${f.request.split("\n")[0]} to ${mod.apiBaseUrl}`],
+          evidence: { type: "api", request: f.request, response: f.response },
+          confidence: f.confidence,
+          reasoning: f.reasoning,
+        },
+      });
+    }
+    await note(`Done: ${n} issues found`, { status: "DONE", finishedAt: new Date() });
   } catch (err) {
     if (isRunStoppedError(err)) {
       console.log(`[run-api-agent] ${runId} stopped by user`);
@@ -288,8 +349,9 @@ async function main() {
   // Only one worker runs, so a run still marked RUNNING now was cut off when the worker stopped
   // (restart, crash, Ctrl-C). Close it so it stops showing as live and does not block its agent.
   const stamp = new Date().toTimeString().slice(0, 8);
+  // With WORKER_QUEUES set, another worker may be running the rest: only this worker's own kinds of run are closed.
   const orphans = await db.run.findMany({
-    where: { status: { in: ["RUNNING", "PAUSED"] } },
+    where: { status: { in: ["RUNNING", "PAUSED"] }, ...(roles.all ? {} : { agent: { in: roles.agents } }) },
     select: { id: true, log: true },
   });
   for (const r of orphans) {
@@ -303,14 +365,18 @@ async function main() {
     });
   }
   if (orphans.length) console.log(`[worker] closed ${orphans.length} run(s) cut off by the last restart`);
-  await boss.work<GenerateCasesJob>(QUEUES.generateCases, async (jobs) => {
+  if (roles.on(QUEUES.generateCases)) await boss.work<GenerateCasesJob>(QUEUES.generateCases, async (jobs) => {
     for (const job of jobs) await handleGenerateCases(job.data);
   });
-  await boss.work<RunApiAgentJob>(QUEUES.runApiAgent, async (jobs) => {
+  if (roles.on(QUEUES.runApiAgent)) await boss.work<RunApiAgentJob>(QUEUES.runApiAgent, async (jobs) => {
     for (const job of jobs) await handleRunApiAgent(job.data);
   });
+  // Load runs go one at a time: two at once would share this machine's network and skew both.
+  if (roles.on(QUEUES.runApiLoad)) await boss.work<RunApiLoadJob>(QUEUES.runApiLoad, { batchSize: 1 }, async (jobs) => {
+    for (const { data } of jobs) await runApiLoad(data);
+  });
   // One device, so mobile runs go one at a time.
-  await boss.work<RunMobileAgentJob>(QUEUES.runMobileAgent, { batchSize: 1 }, async (jobs) => {
+  if (roles.on(QUEUES.runMobileAgent)) await boss.work<RunMobileAgentJob>(QUEUES.runMobileAgent, { batchSize: 1 }, async (jobs) => {
     for (const { data } of jobs) {
       await runMobileAgent(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), {
         useTestAccount: data.useTestAccount ?? true,
@@ -324,7 +390,7 @@ async function main() {
     }
   });
   // iOS simulator: same explorer and functional tests as Android, through WebDriverAgent.
-  await boss.work<RunMobileAgentJob>(QUEUES.runIosAgent, { batchSize: 1 }, async (jobs) => {
+  if (roles.on(QUEUES.runIosAgent)) await boss.work<RunMobileAgentJob>(QUEUES.runIosAgent, { batchSize: 1 }, async (jobs) => {
     for (const { data } of jobs) {
       await runMobileAgent(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), {
         useTestAccount: data.useTestAccount ?? true,
@@ -337,14 +403,14 @@ async function main() {
       }
     }
   });
-  await boss.work<RunDesignCompareJob>(QUEUES.runDesignCompare, { batchSize: 1 }, async (jobs) => {
+  if (roles.on(QUEUES.runDesignCompare)) await boss.work<RunDesignCompareJob>(QUEUES.runDesignCompare, { batchSize: 1 }, async (jobs) => {
     for (const { data } of jobs) {
       await runDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), data.source ?? "Mobile", {
         attach: data.attach !== false,
       });
     }
   });
-  await boss.work<RunWebAgentJob>(QUEUES.runWebAgent, { batchSize: 1 }, async (jobs) => {
+  if (roles.on(QUEUES.runWebAgent)) await boss.work<RunWebAgentJob>(QUEUES.runWebAgent, { batchSize: 1 }, async (jobs) => {
     for (const { data } of jobs) {
       await runWebAgent(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), { useTestAccount: data.useTestAccount ?? true });
       if (await shouldCompare(data)) {
@@ -352,7 +418,7 @@ async function main() {
       }
     }
   });
-  await boss.work<RunDesignCompareJob>(QUEUES.runWebDesign, { batchSize: 1 }, async (jobs) => {
+  if (roles.on(QUEUES.runWebDesign)) await boss.work<RunDesignCompareJob>(QUEUES.runWebDesign, { batchSize: 1 }, async (jobs) => {
     for (const { data } of jobs) {
       const web = await db.run.findUnique({ where: { id: data.runId }, select: { agent: true } });
       await runWebDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), {
@@ -360,8 +426,9 @@ async function main() {
       });
     }
   });
-  console.log(`[worker] ready (AI mode: ${aiMode()})`);
+  console.log(`[worker] ready (AI mode: ${aiMode()}${roles.all ? "" : `; runs only: ${roles.names.join(", ")}`})`);
   const shutdown = async () => {
+    killAllEngines();
     await boss.stop();
     await db.$disconnect();
     process.exit(0);
@@ -369,6 +436,29 @@ async function main() {
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }
+
+/**
+ * Which kinds of job this worker takes. WORKER_QUEUES="load" makes a load-only worker, for a machine near the
+ * server under test; the main worker then runs with WORKER_QUEUES="cases,api,mobile,ios,web,design". Unset: all.
+ */
+function workerRoles() {
+  const map: Record<string, { queues: string[]; agents: string[] }> = {
+    cases: { queues: [QUEUES.generateCases], agents: [] },
+    api: { queues: [QUEUES.runApiAgent], agents: ["API"] },
+    load: { queues: [QUEUES.runApiLoad], agents: ["API load"] },
+    mobile: { queues: [QUEUES.runMobileAgent], agents: ["Mobile"] },
+    ios: { queues: [QUEUES.runIosAgent], agents: ["iOS"] },
+    web: { queues: [QUEUES.runWebAgent, QUEUES.runWebDesign], agents: ["Web", "Web design"] },
+    design: { queues: [QUEUES.runDesignCompare], agents: [] },
+  };
+  const raw = (process.env.WORKER_QUEUES ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const unknown = raw.filter((x) => !map[x]);
+  if (unknown.length) throw new Error(`WORKER_QUEUES has unknown names: ${unknown.join(", ")}. Use: ${Object.keys(map).join(", ")}.`);
+  const names = raw.length ? raw : Object.keys(map);
+  const queues = new Set(names.flatMap((x) => map[x].queues));
+  return { all: !raw.length || names.length === Object.keys(map).length, names, agents: names.flatMap((x) => map[x].agents), on: (q: string) => queues.has(q) };
+}
+const roles = workerRoles();
 
 main().catch((err) => {
   console.error(err);

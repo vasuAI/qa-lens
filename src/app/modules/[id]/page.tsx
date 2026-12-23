@@ -13,6 +13,7 @@ import {
   setIssueSeverity,
   setIssueStatus,
   startApiRun,
+  startApiLoadRun,
   startMobileRun,
   startDesignCompare,
   startWebDesignCompare,
@@ -25,6 +26,7 @@ import { catalogOf, requestKey, tryParseApiCollection } from "@/lib/api-collecti
 import { isFigmaStubUrl } from "@/lib/figma-stub";
 import { jiraConfigured } from "@/lib/jira";
 import { parseSpec } from "@/lib/openapi";
+import { fmtMinutes, LOAD_PRESETS, parseLoadSettings, PRESET_INFO, stagesFor, totalSeconds } from "@/lib/load";
 import { readStoryParts } from "@/lib/story-text";
 import { can, requireUser } from "@/lib/auth";
 import { AutoRefresh, InputsForm, JiraButton, RunCheck } from "./client";
@@ -155,6 +157,7 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
           cases={mod.testCases}
           hasSpec={!!mod.apiSpec.trim()}
           hasBase={!!mod.apiBaseUrl.trim()}
+          apiLoad={mod.apiLoad}
           apk={mod.apkPackage ? `${mod.apkName} · ${mod.apkPackage} v${mod.apkVersion}` : ""}
           figma={mod.figmaUrl}
           hasMobileRun={hasMobileRun}
@@ -297,6 +300,7 @@ function RunPanel({
   cases,
   hasSpec,
   hasBase,
+  apiLoad,
   apk,
   figma,
   hasMobileRun,
@@ -310,6 +314,7 @@ function RunPanel({
   cases: TestCase[];
   hasSpec: boolean;
   hasBase: boolean;
+  apiLoad: string;
   apk: string;
   figma: string;
   hasMobileRun: boolean;
@@ -319,6 +324,7 @@ function RunPanel({
   hasIosRun: boolean;
 }) {
   const apiApproved = cases.filter((c) => c.status === "APPROVED" && /api/i.test(c.surface)).length;
+  const load = parseLoadSettings(apiLoad);
   // Stub mode: web URL points at /api/figma-stub/…, or URL empty + Figma set — compare builds pages from frame text.
   const stubMode = isFigmaStubUrl(webUrl) || (!webUrl.trim() && !!figma.trim());
   // Each agent has its own queue and device, so they run side by side; only a second run of the same
@@ -366,7 +372,7 @@ function RunPanel({
 
   return (
     <section className="grid gap-5">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
         <form action={startApiRun} className={card}>
           <input type="hidden" name="moduleId" value={moduleId} />
           <span className={icon}>{"{ }"}</span>
@@ -384,8 +390,44 @@ function RunPanel({
               )}
             </p>
           </div>
+          <label className="flex items-center gap-2 text-[12.5px]" title="Responses checked against the spec's schemas; missing or invalid auth, malformed and oversized bodies, parallel calls, and (with two test users) another user's records">
+            <input type="checkbox" name="securityChecks" defaultChecked />
+            Contract and security checks
+          </label>
           <button className="btn" disabled={!hasSpec || !hasBase || busy("API")}>
             {busy("API") ? "Running…" : "Run API agent"}
+          </button>
+        </form>
+
+        <form action={startApiLoadRun} className={card}>
+          <input type="hidden" name="moduleId" value={moduleId} />
+          <span className={icon}>RPS</span>
+          <div>
+            <h2 className="text-[14.5px] font-semibold">API load test</h2>
+            <p className="mt-0.5 text-[12.5px] text-muted">
+              {!hasBase ? (
+                <>Add the API base URL in {inputs} first.</>
+              ) : !hasSpec && !load.flow.trim() ? (
+                <>Pick the module&apos;s APIs in {inputs} first.</>
+              ) : (
+                <>
+                  {load.users} users, p95 under {load.p95Ms} ms, errors under {load.errorPct}%.{" "}
+                  <Link href={`/modules/${moduleId}?tab=inputs&in=api`} className="underline">
+                    Change
+                  </Link>
+                </>
+              )}
+            </p>
+          </div>
+          <select name="preset" defaultValue={load.preset} className="field h-8 text-[12.5px]" aria-label="Test type">
+            {LOAD_PRESETS.map((p) => (
+              <option key={p} value={p}>
+                {PRESET_INFO[p].label} · about {fmtMinutes(totalSeconds(stagesFor({ ...load, preset: p })))}
+              </option>
+            ))}
+          </select>
+          <button className="btn" disabled={!hasBase || (!hasSpec && !load.flow.trim()) || busy("API load")}>
+            {busy("API load") ? "Running…" : "Run load test"}
           </button>
         </form>
 
@@ -551,7 +593,7 @@ function RunPanel({
                   />
                 </span>
               </Link>
-              <RunControls runId={r.id} moduleId={moduleId} status={r.status} />
+              <RunControls runId={r.id} moduleId={moduleId} status={r.status} canPause={r.agent !== "API load"} />
               <Link href={`/runs/${r.id}?m=${moduleId}`} className="flex items-center gap-3 text-xs text-muted">
                 {steps.length > 0 && <span className="font-mono">{steps.length} shots</span>}
                 <span aria-hidden>›</span>

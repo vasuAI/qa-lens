@@ -9,11 +9,13 @@ import { runFileUrl } from "@/lib/storage";
 import { REVIEW_THRESHOLD } from "@/lib/ui";
 import { AutoRefresh } from "@/app/modules/[id]/client";
 import { RunControls } from "@/app/modules/[id]/run-controls";
+import type { LoadReport } from "@/lib/load";
+import { LoadResults } from "./load-view";
 
 type Step = { n: number; file: string; action: string; screen: string; url?: string; loadMs?: number | null };
 type FnResult = { id: string; screen: string; title: string; status: "PASS" | "FAIL" | "SKIP"; expected: string; actual: string; file?: string };
 
-const AGENT_NAME: Record<string, string> = { Mobile: "Android", iOS: "iOS", Web: "Web", API: "API", Design: "Figma compare (Android)", "iOS design": "Figma compare (iOS)", "Web design": "Figma compare (web)" };
+const AGENT_NAME: Record<string, string> = { Mobile: "Android", iOS: "iOS", Web: "Web", API: "API", "API load": "API load test", Design: "Figma compare (Android)", "iOS design": "Figma compare (iOS)", "Web design": "Figma compare (web)" };
 const COMPARE_OF: Record<string, string> = { Mobile: "Design", iOS: "iOS design", Web: "Web design" };
 // Weekday and date chips: tapping through them is rarely what a test is about.
 const DATE_TAP = /^Tap "(mon|tue|wed|thu|fri|sat|sun)[a-z]*,? ?\d{0,2}"$|^Tap "\d{1,2}"$/i;
@@ -46,7 +48,8 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
       : [];
 
   const steps = (run.steps as Step[]) ?? [];
-  const results = (run.results as FnResult[]) ?? [];
+  const isLoad = run.agent === "API load";
+  const results = isLoad || !Array.isArray(run.results) ? [] : ((run.results as FnResult[]) ?? []);
   const lines = run.log.split("\n").filter(Boolean);
   const t0 = secs(clock(lines[0] ?? ""));
   const at = (line: string) => Math.max(0, secs(clock(line)) - t0);
@@ -62,6 +65,7 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
   const target = find(/Target (?:screen|page): "([^"]+)"/);
   const running = run.status === "QUEUED" || run.status === "RUNNING" || run.status === "PAUSED";
   const isExplore = ["Mobile", "iOS", "Web"].includes(run.agent);
+  const awaitingReport = isLoad && Array.isArray(run.results) && run.status === "CANCELLED" && stoppedWithin(run.finishedAt, 60_000);
 
   // ----- what limited or troubled the run (from the agent's own log) -----
   const dateTaps = steps.filter((s) => DATE_TAP.test(s.action)).length;
@@ -147,7 +151,8 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <div className="grid gap-5">
-      <AutoRefresh active={running} />
+      {/* Stop marks a load run finished at once; its partial report is written a moment later. */}
+      <AutoRefresh active={running || awaitingReport} />
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="text-[13px] text-muted">
@@ -172,7 +177,7 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <RunControls runId={run.id} moduleId={mod.id} status={run.status} />
+          <RunControls runId={run.id} moduleId={mod.id} status={run.status} canPause={!isLoad} />
           <Link href={`/modules/${mod.id}?tab=run`} className="btn">
             All runs
           </Link>
@@ -188,6 +193,21 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
         </p>
       )}
 
+      {isLoad && (
+        <>
+          <LoadResults report={Array.isArray(run.results) ? null : (run.results as unknown as LoadReport)} moduleId={mod.id} runId={run.id} running={running || awaitingReport} />
+          <details className="card overflow-hidden" open={running}>
+            <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-[13px] text-muted hover:bg-hover">
+              <span>Full log · {lines.length} lines</span>
+              <span className="btn">Show log</span>
+            </summary>
+            <pre className="max-h-[480px] overflow-auto border-t border-line bg-surface-2 p-4 font-mono text-xs leading-relaxed">{run.log}</pre>
+          </details>
+        </>
+      )}
+
+      {!isLoad && (
+      <>
       {/* ----- phases ----- */}
       <div className="grid gap-3 md:grid-cols-3">
         {isExplore ? (
@@ -480,8 +500,15 @@ async function RunView({ params }: { params: Promise<{ id: string }> }) {
           </details>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
+}
+
+/** A server page reads the clock once per request; kept out of the component body. */
+function stoppedWithin(at: Date | null, ms: number) {
+  return !!at && Date.now() - at.getTime() < ms;
 }
 
 /** The newest Figma compare of this run's screens: after this run, before the next run of the same agent. */

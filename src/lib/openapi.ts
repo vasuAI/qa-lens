@@ -10,12 +10,22 @@ export type Endpoint = {
   documentedCodes: number[];
   requestSchema: unknown;
   examples: SpecExample[];
+  /** JSON response schema per status code ("200", "201", "default"), when the spec documents one. */
+  responseSchemas?: Record<string, unknown>;
+  /** Path and query parameters the spec documents, with an example value when it has one. */
+  parameters?: SpecParameter[];
 };
+
+export type SpecParameter = { name: string; in: "path" | "query"; required: boolean; example?: string };
 
 type Json = Record<string, unknown>;
 
 function asObj(v: unknown): Json {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {};
+}
+
+function arr(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
 }
 
 /** Resolves local "#/components/..." refs a few levels deep so the AI sees real field names. */
@@ -59,6 +69,24 @@ export function parseSpec(text: string): Endpoint[] {
       for (const [name, ex] of Object.entries(asObj(json.examples))) {
         examples.push({ name, value: resolveRefs(asObj(ex).value, root) });
       }
+      const responseSchemas: Record<string, unknown> = {};
+      for (const [code, res] of Object.entries(asObj(op.responses))) {
+        const resolved = asObj(resolveRefs(res, root));
+        const schema = asObj(asObj(resolved.content)["application/json"]).schema;
+        if (schema && typeof schema === "object") responseSchemas[code] = schema;
+      }
+      const parameters: SpecParameter[] = [];
+      for (const raw of [...arr(asObj(item).parameters), ...arr(op.parameters)]) {
+        const param = asObj(resolveRefs(raw, root));
+        if ((param.in !== "path" && param.in !== "query") || typeof param.name !== "string") continue;
+        const schema = asObj(param.schema);
+        const example = param.example ?? schema.example ?? (Array.isArray(schema.enum) ? schema.enum[0] : undefined) ?? schema.default;
+        const entry: SpecParameter = { name: param.name, in: param.in, required: param.in === "path" || param.required === true };
+        if (example !== undefined && example !== null && typeof example !== "object") entry.example = String(example);
+        const at = parameters.findIndex((p) => p.name === entry.name && p.in === entry.in);
+        if (at >= 0) parameters[at] = entry;
+        else parameters.push(entry);
+      }
       endpoints.push({
         method: method.toUpperCase(),
         path,
@@ -67,6 +95,8 @@ export function parseSpec(text: string): Endpoint[] {
         documentedCodes: responses,
         requestSchema: resolveRefs(json.schema, root) ?? null,
         examples,
+        ...(Object.keys(responseSchemas).length ? { responseSchemas } : {}),
+        ...(parameters.length ? { parameters } : {}),
       });
     }
   }
