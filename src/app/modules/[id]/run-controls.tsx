@@ -9,10 +9,13 @@ export function RunControls({
   runId,
   moduleId,
   status,
+  canPause = true,
 }: {
   runId: string;
   moduleId: string;
   status: string;
+  /** Load runs cannot pause without skewing their numbers. */
+  canPause?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -42,7 +45,7 @@ export function RunControls({
         <button type="button" className={btn} disabled={pending} title="Continue this run" onClick={() => run(resumeRun)}>
           {pending ? "…" : "Resume"}
         </button>
-      ) : (
+      ) : !canPause ? null : (
         <button
           type="button"
           className={btn}

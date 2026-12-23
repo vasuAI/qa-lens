@@ -2,7 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 
 // Fast, optimistic check only: no session cookie → sign-in page (or 401 for API calls).
 // The real check (valid, unexpired session and role) happens in every page, action and route handler.
-const PUBLIC = [/^\/login$/, /^\/setup$/, /^\/api\/demo(\/|$)/, /^\/api\/figma-stub(\/|$)/];
+// /api/ci checks its own token (QA_LENS_CI_TOKEN); CI has no session cookie.
+const PUBLIC = [/^\/login$/, /^\/setup$/, /^\/api\/demo(\/|$)/, /^\/api\/figma-stub(\/|$)/, /^\/api\/ci\/load-runs(\/[^/]+)?$/];
 
 export function proxy(req: NextRequest) {
   const { pathname, search } = req.nextUrl;

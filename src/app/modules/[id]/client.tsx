@@ -8,6 +8,7 @@ import { figmaStubBasePath, isFigmaStubUrl } from "@/lib/figma-stub";
 import { rememberedFileNames, rememberedStories, rememberFileNames, rememberStories } from "@/app/story-memory";
 import { rememberedRunOpt, rememberRunOpt } from "@/app/run-opt-memory";
 import { ScreenPathField } from "./screen-path";
+import { LoadSettingsFields } from "./load-settings";
 
 /** Re-renders the page every few seconds while a background job is running. */
 export function AutoRefresh({ active, everyMs = 2000 }: { active: boolean; everyMs?: number }) {
@@ -69,6 +70,7 @@ type Inputs = {
   apiBaseUrl: string;
   apiAuthHeader: string;
   apiParams: string;
+  apiLoad: string;
   figmaUrl: string;
   webUrl: string;
   targetPath: string;
@@ -931,6 +933,7 @@ export function InputsForm({
             Use a staging environment and test credentials only. The API agent sends real requests to this URL.
           </p>
         </fieldset>
+        <LoadSettingsFields saved={mod.apiLoad} baseUrl={apiBaseUrl} spec={specText} />
       </div>
 
       <div {...panel("path")}>

@@ -7,7 +7,7 @@ import { can, requireUser } from "@/lib/auth";
 import { SEV_LABEL, SEVERITIES } from "@/lib/ui";
 import { DeleteButton } from "@/app/delete-button";
 
-const AGENT: Record<string, string> = { Mobile: "Android", iOS: "iOS", Web: "Web", API: "API", Design: "Figma · Android", "iOS design": "Figma · iOS", "Web design": "Figma · web" };
+const AGENT: Record<string, string> = { Mobile: "Android", iOS: "iOS", Web: "Web", API: "API", "API load": "API load", Design: "Figma · Android", "iOS design": "Figma · iOS", "Web design": "Figma · web" };
 const ago = (d: Date) => {
   const m = Math.round((Date.now() - d.getTime()) / 60000);
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
