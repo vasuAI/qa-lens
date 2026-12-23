@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
@@ -15,6 +17,7 @@ import {
   startApiRun,
   startApiLoadRun,
   startMobileRun,
+  startAccessibilityRun,
   startDesignCompare,
   startWebDesignCompare,
   startWebRun,
@@ -25,6 +28,7 @@ import { DeleteButton } from "@/app/delete-button";
 import { catalogOf, requestKey, tryParseApiCollection } from "@/lib/api-collection";
 import { isFigmaStubUrl } from "@/lib/figma-stub";
 import { jiraConfigured } from "@/lib/jira";
+import { runDir, runFileUrl } from "@/lib/storage";
 import { parseSpec } from "@/lib/openapi";
 import { fmtMinutes, LOAD_PRESETS, parseLoadSettings, PRESET_INFO, stagesFor, totalSeconds } from "@/lib/load";
 import { readStoryParts } from "@/lib/story-text";
@@ -165,8 +169,16 @@ async function ModuleView({ params, searchParams }: { params: Promise<{ id: stri
           hasWebRun={hasWebRun}
           ios={mod.iosBundleId ? `${mod.iosName} · ${mod.iosBundleId} v${mod.iosVersion}` : ""}
           hasIosRun={hasIosRun}
+          a11yReports={{ android: await latestA11yReport(mod.id, "Accessibility"), ios: await latestA11yReport(mod.id, "iOS accessibility") }}
         />}
-      {tab === "issues" && <IssuesPanel moduleId={mod.id} issues={mod.issues} sp={sp} />}
+      {tab === "issues" && (
+        <IssuesPanel
+          moduleId={mod.id}
+          issues={mod.issues}
+          sp={sp}
+          a11yReports={{ android: await latestA11yReport(mod.id, "Accessibility"), ios: await latestA11yReport(mod.id, "iOS accessibility") }}
+        />
+      )}
       </fieldset>
     </div>
   );
@@ -308,6 +320,7 @@ function RunPanel({
   hasWebRun,
   ios,
   hasIosRun,
+  a11yReports,
 }: {
   moduleId: string;
   runs: Run[];
@@ -322,6 +335,7 @@ function RunPanel({
   hasWebRun: boolean;
   ios: string;
   hasIosRun: boolean;
+  a11yReports: { android: string | null; ios: string | null };
 }) {
   const apiApproved = cases.filter((c) => c.status === "APPROVED" && /api/i.test(c.surface)).length;
   const load = parseLoadSettings(apiLoad);
@@ -331,7 +345,7 @@ function RunPanel({
   // agent (and its Figma compare) has to wait.
   const busy = (...agents: string[]) =>
     runs.some((r) => agents.includes(r.agent) && (r.status === "QUEUED" || r.status === "RUNNING" || r.status === "PAUSED"));
-  const BUSY: Record<string, string[]> = { "Web design": ["Web", "Web design"], Mobile: ["Mobile", "Design"], iOS: ["iOS", "iOS design"] };
+  const BUSY: Record<string, string[]> = { "Web design": ["Web", "Web design"], Mobile: ["Mobile", "Design", "Accessibility"], iOS: ["iOS", "iOS design", "iOS accessibility"] };
   const inputs = (
     <Link href={`/modules/${moduleId}?tab=inputs`} className="text-accent underline">
       Setup
@@ -512,6 +526,49 @@ function RunPanel({
             {busy(...BUSY.iOS) ? "Running…" : "Run iOS agent"}
           </button>
         </form>
+
+        {/* Accessibility scan: started by hand, on either platform. Each shares its platform agent's device. */}
+        <form action={startAccessibilityRun} className={`${card} sm:col-span-2 xl:col-span-4`}>
+          <input type="hidden" name="moduleId" value={moduleId} />
+          <span className={icon}>A11Y</span>
+          <div>
+            <h2 className="text-[14.5px] font-semibold">Accessibility scan</h2>
+            <p className="mt-0.5 text-[12.5px] text-muted">
+              Screen reader names, tap sizes, contrast, labels and large text on this module&apos;s screens, with a PDF report.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              className="btn"
+              name="platform"
+              value="Android"
+              disabled={!apk || busy(...BUSY.Mobile)}
+              title={!apk ? "Upload an APK in Setup first" : busy(...BUSY.Mobile) ? "The Android device is in use" : "Scan on the Android emulator"}
+            >
+              {busy("Accessibility") ? "Scanning Android…" : busy(...BUSY.Mobile) ? "Android busy…" : "Scan Android"}
+            </button>
+            <button
+              className="btn"
+              name="platform"
+              value="iOS"
+              disabled={!ios || busy(...BUSY.iOS)}
+              title={!ios ? "Upload an iOS simulator build in Setup first" : busy(...BUSY.iOS) ? "The iOS simulator is in use" : "Scan on the iOS simulator"}
+            >
+              {busy("iOS accessibility") ? "Scanning iOS…" : busy(...BUSY.iOS) ? "iOS busy…" : "Scan iOS"}
+            </button>
+            <span className="flex-1" />
+            {a11yReports.android && (
+              <a href={a11yReports.android} target="_blank" rel="noreferrer" className="text-[12.5px] text-accent underline">
+                Latest Android PDF
+              </a>
+            )}
+            {a11yReports.ios && (
+              <a href={a11yReports.ios} target="_blank" rel="noreferrer" className="text-[12.5px] text-accent underline">
+                Latest iOS PDF
+              </a>
+            )}
+          </div>
+        </form>
       </div>
       <div className="flex flex-wrap justify-end gap-4">
         {again(
@@ -610,7 +667,25 @@ function RunPanel({
 
 const SEV_BADGE: Record<Severity, string> = { BLOCKER: "b-blocker", CRITICAL: "b-critical", MAJOR: "b-major", MINOR: "b-minor", TRIVIAL: "b-trivial" };
 
-function IssuesPanel({ moduleId, issues, sp }: { moduleId: string; issues: Issue[]; sp: Search }) {
+const A11Y_REPORT = "accessibility-report.pdf";
+
+/** PDF of the newest finished accessibility scan of this module on one platform, if it wrote one. */
+async function latestA11yReport(moduleId: string, agent: "Accessibility" | "iOS accessibility") {
+  const run = await db.run.findFirst({ where: { moduleId, agent, status: "DONE" }, orderBy: { createdAt: "desc" }, select: { id: true } });
+  return run && existsSync(path.join(runDir(run.id), A11Y_REPORT)) ? runFileUrl(run.id, A11Y_REPORT) : null;
+}
+
+function IssuesPanel({
+  moduleId,
+  issues,
+  sp,
+  a11yReports,
+}: {
+  moduleId: string;
+  issues: Issue[];
+  sp: Search;
+  a11yReports: { android: string | null; ios: string | null };
+}) {
   const filter = one(sp.sev) ?? "all";
   const surf = one(sp.surf) ?? "all";
   const visibleBase = issues.filter((i) => (filter === "false" ? i.status === "FALSE_POSITIVE" : i.status !== "FALSE_POSITIVE"));
@@ -673,6 +748,16 @@ function IssuesPanel({ moduleId, issues, sp }: { moduleId: string; issues: Issue
           False positives
         </Link>
         <span className="flex-1" />
+        {a11yReports.android && (
+          <a href={a11yReports.android} target="_blank" rel="noreferrer" className="btn" title="PDF report of the latest Android accessibility scan">
+            Android PDF
+          </a>
+        )}
+        {a11yReports.ios && (
+          <a href={a11yReports.ios} target="_blank" rel="noreferrer" className="btn" title="PDF report of the latest iOS accessibility scan">
+            iOS PDF
+          </a>
+        )}
         <a href={`/api/modules/${moduleId}/issues.csv`} className="btn">
           Export CSV
         </a>

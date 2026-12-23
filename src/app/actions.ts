@@ -386,6 +386,36 @@ export async function startMobileRun(fd: FormData) {
   redirect(`/modules/${moduleId}?tab=run`);
 }
 
+/**
+ * Accessibility scan of this module's screens, on Android (uploaded APK) or iOS (uploaded simulator build).
+ * Started by hand from the Issues tab; the clicked button sends platform=Android|iOS.
+ */
+export async function startAccessibilityRun(fd: FormData) {
+  await requireUser("QA");
+  const moduleId = str(fd, "moduleId");
+  const ios = str(fd, "platform") === "iOS";
+  const mod = await db.module.findUnique({ where: { id: moduleId }, select: { apkPackage: true, iosBundleId: true } });
+  if (ios ? !mod?.iosBundleId : !mod?.apkPackage) {
+    throw new Error(ios ? "Upload an iOS simulator build in Setup before running the iOS accessibility scan." : "Upload an APK in Setup before running the accessibility scan.");
+  }
+  // Each scan shares its device with that platform's agent: never start a second run on top.
+  const agent = ios ? "iOS accessibility" : "Accessibility";
+  const sharing = ios ? ["iOS accessibility", "iOS", "iOS design"] : ["Accessibility", "Mobile", "Design"];
+  const active = await db.run.count({ where: { moduleId, agent: { in: sharing }, status: { in: ["QUEUED", "RUNNING", "PAUSED"] } } });
+  if (!active) {
+    // Optional: only these screens (comma or new line separated). Empty = the module's screens.
+    const screens = [...new Set(str(fd, "screens").split(/[,\n]/).map((s) => s.trim()).filter(Boolean))].slice(0, 10);
+    const run = await db.run.create({ data: { moduleId, agent } });
+    try {
+      await enqueue(ios ? QUEUES.runIosAccessibility : QUEUES.runAccessibility, { runId: run.id, moduleId, screens }, { expireInSeconds: 2 * 60 * 60, retryLimit: 0 });
+    } catch (err) {
+      await db.run.update({ where: { id: run.id }, data: { status: "FAILED", error: `Could not queue the scan: ${(err as Error).message}`, finishedAt: new Date() } });
+      throw err;
+    }
+  }
+  redirect(`/modules/${moduleId}?tab=run`);
+}
+
 export async function startIosRun(fd: FormData) {
   await requireUser("QA");
   const moduleId = str(fd, "moduleId");
