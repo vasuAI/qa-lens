@@ -9,11 +9,13 @@ import {
   type RunMobileAgentJob,
   type RunDesignCompareJob,
   type RunWebAgentJob,
+  type RunAccessibilityJob,
 } from "../src/lib/queue";
 import { runWebAgent } from "./web";
 import { runWebDesignCompare } from "./web-design";
 import { runDesignCompare } from "./design";
 import { runMobileAgent } from "./mobile";
+import { runAccessibilityScan } from "./accessibility";
 import { parseSpec } from "../src/lib/openapi";
 import { combineStoryCorpus } from "../src/lib/flow";
 import {
@@ -403,6 +405,14 @@ async function main() {
       }
     }
   });
+  // Accessibility scans, started from the Run tab: one queue per platform, so an Android and an
+  // iOS scan can run side by side on their own devices, each one at a time.
+  if (roles.on(QUEUES.runAccessibility)) await boss.work<RunAccessibilityJob>(QUEUES.runAccessibility, { batchSize: 1 }, async (jobs) => {
+    for (const { data } of jobs) await runAccessibilityScan(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), data.screens ?? [], "Android");
+  });
+  if (roles.on(QUEUES.runIosAccessibility)) await boss.work<RunAccessibilityJob>(QUEUES.runIosAccessibility, { batchSize: 1 }, async (jobs) => {
+    for (const { data } of jobs) await runAccessibilityScan(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), data.screens ?? [], "iOS");
+  });
   if (roles.on(QUEUES.runDesignCompare)) await boss.work<RunDesignCompareJob>(QUEUES.runDesignCompare, { batchSize: 1 }, async (jobs) => {
     for (const { data } of jobs) {
       await runDesignCompare(data.runId, data.moduleId, () => nextCode(data.moduleId, "QL", "issue"), data.source ?? "Mobile", {
@@ -446,8 +456,9 @@ function workerRoles() {
     cases: { queues: [QUEUES.generateCases], agents: [] },
     api: { queues: [QUEUES.runApiAgent], agents: ["API"] },
     load: { queues: [QUEUES.runApiLoad], agents: ["API load"] },
-    mobile: { queues: [QUEUES.runMobileAgent], agents: ["Mobile"] },
-    ios: { queues: [QUEUES.runIosAgent], agents: ["iOS"] },
+    // Accessibility scans use the same device as their platform's agent, so the same worker runs them.
+    mobile: { queues: [QUEUES.runMobileAgent, QUEUES.runAccessibility], agents: ["Mobile", "Accessibility"] },
+    ios: { queues: [QUEUES.runIosAgent, QUEUES.runIosAccessibility], agents: ["iOS", "iOS accessibility"] },
     web: { queues: [QUEUES.runWebAgent, QUEUES.runWebDesign], agents: ["Web", "Web design"] },
     design: { queues: [QUEUES.runDesignCompare], agents: [] },
   };

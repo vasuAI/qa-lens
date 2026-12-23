@@ -9,6 +9,8 @@ export const QUEUES = {
   runWebDesign: "run-web-design",
   runIosAgent: "run-ios-agent",
   runApiLoad: "run-api-load",
+  runAccessibility: "run-accessibility",
+  runIosAccessibility: "run-ios-accessibility",
 } as const;
 
 export type GenerateCasesJob = { jobId: string; moduleId: string };
@@ -25,6 +27,8 @@ export type RunMobileAgentJob = {
   runFunctionalTests?: boolean;
 };
 export type RunDesignCompareJob = { runId: string; moduleId: string; source?: "Mobile" | "iOS"; attach?: boolean };
+/** `screens`: optional screen names to check on their own; empty = this module's screens. */
+export type RunAccessibilityJob = { runId: string; moduleId: string; screens?: string[] };
 export type RunWebAgentJob = { runId: string; moduleId: string; useTestAccount?: boolean; compareFigma?: boolean };
 
 const globalForBoss = globalThis as unknown as { boss?: Promise<PgBoss> };

@@ -228,6 +228,9 @@ export type UiNode = {
   password: boolean; // secure text entry (dots)
   enabled: boolean;
   bounds: [number, number, number, number];
+  /** Placeholder / hint text (Android `hint`); read by screen readers as the field's name. */
+  hint?: string;
+  focusable?: boolean;
 };
 
 export function parseUi(xml: string): UiNode[] {
@@ -248,6 +251,8 @@ export function parseUi(xml: string): UiNode[] {
       enabled: a("enabled") !== "false",
       editable: /EditText/.test(cls),
       bounds: [Number(b[1]), Number(b[2]), Number(b[3]), Number(b[4])],
+      hint: a("hint"),
+      focusable: a("focusable") === "true",
     });
   }
   return nodes;
@@ -288,6 +293,8 @@ export interface MobileDevice {
   foreground(): Promise<{ pkg: string; activity: string; window: string }>;
   pid(): Promise<string>;
   density(): Promise<number>;
+  /** Accessibility scan: system text size bigger than normal (true) or back to normal (false). */
+  setLargeText(on: boolean): Promise<void>;
   clearLogs(): Promise<void>;
   crashLog(): Promise<string>;
   errorLog(): Promise<string>;
@@ -306,6 +313,9 @@ export class AndroidApp implements MobileDevice {
     return `${model} · Android ${os} (${this.device.serial})`;
   }
   prepare = () => this.device.prepare();
+  setLargeText = async (on: boolean) => {
+    await this.device.shell(`settings put system font_scale ${on ? 1.3 : 1.0}`);
+  };
   install = () => this.device.install(this.app.apk);
   resetApp = async () => {
     // Right after an install the package manager can still be busy; retry before giving up.

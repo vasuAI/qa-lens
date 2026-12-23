@@ -335,6 +335,10 @@ export class IosDevice implements MobileDevice {
     return `${this.sim.name} · ${this.sim.runtime.split(".").pop()?.replace(/-/g, " ").replace(/^iOS (\d+) (\d+)/, "iOS $1.$2")} (simulator ${this.sim.udid.slice(0, 8)})`;
   }
   async prepare() {}
+  /** Accessibility scan: Dynamic Type at an accessibility size, or back to the default ("large"). */
+  async setLargeText(on: boolean) {
+    await run("xcrun", ["simctl", "ui", this.sim.udid, "content_size", on ? "accessibility-medium" : "large"], { timeout: 30_000 });
+  }
   async install() {
     await run("xcrun", ["simctl", "install", this.sim.udid, this.app.appPath], { timeout: 300_000 });
   }
