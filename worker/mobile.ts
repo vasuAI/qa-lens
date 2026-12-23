@@ -139,7 +139,7 @@ export async function runMobileAgent(
 
     await device.prepare();
     await note(freshInstall ? `Installing ${buildName} (fresh — clears login / app data)` : `Updating ${buildName} (keeping app data / login if present)`);
-    await device.install();
+    await device.install(!freshInstall);
     if (freshInstall) {
       await device.resetApp(); // wipe data — same as a clean install
     } else {
